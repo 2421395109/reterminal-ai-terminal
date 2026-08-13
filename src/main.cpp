@@ -117,9 +117,9 @@ void loop() {
 
     button.update();
     ButtonState btn = button.getState();
-    if (btn.event != BTN_NONE) {
-        routeButton(btn);
-    }
+    // Always run current state handler every frame: it checks recording done,
+    // timeouts, and standby refresh — buttons are just optional input.
+    routeButton(btn);
 }
 
 // Mic self-test: record 3s, then report stats so we can verify audio is real
@@ -201,6 +201,7 @@ void handleStandby(ButtonState btn) {
         beepSingle();  // "start listening" confirm
         if (recorder.isDone()) recorder.reset();
         if (!recorder.isRecording()) recorder.startRecording();
+        display.showDialog("小墨在听…", "请说话，最多 5 秒喵~");
         currentState = STATE_DIALOG_RECORDING;
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> READING (SELECT long)");
@@ -230,26 +231,44 @@ void gotoReadingPage(int page) {
 }
 
 void handleDialogRecording(ButtonState btn) {
-    // Wait for recording to finish (fixed 10s window), then move to waiting
+    // Wait for recording to finish (5s window), then upload to server
     if (recorder.isDone()) {
         beepDouble();  // "done speaking"
         size_t size = recorder.getSize();
-        Serial.printf("[Rec] captured %u bytes\n", size);
+        Serial.printf("[Rec] captured %u bytes, uploading...\n", size);
+
+        // Upload WAV -> STT -> LLM -> TTS (server-side chain)
+        String reply = "";
+        String ttsUrl = "";
+        bool ok = wifi.isConnected() && http.postAudio(recorder.getBuffer(), size, reply, ttsUrl);
+
+        // Download TTS audio (future: play via I2S DAC speaker)
+        if (ok && ttsUrl.length() > 0) {
+            uint8_t* audioBuf = (uint8_t*)ps_malloc(500000);  // up to ~500KB
+            if (audioBuf) {
+                size_t audioLen = 500000;
+                if (http.getTTSData(ttsUrl.c_str(), audioBuf, &audioLen)) {
+                    Serial.printf("[Audio] TTS downloaded: %d bytes (playback TBD)\n", audioLen);
+                }
+                free(audioBuf);
+            }
+        }
 
         currentState = STATE_DIALOG_WAITING;
         dialogSilenceStart = millis();
 
-        if (wifi.isConnected()) {
-            uint8_t* buf = ensureFrameBuf();
-            if (buf) {
-                size_t frameLen = 48000;
-                if (http.getDialogFrame(buf, &frameLen) && frameLen == 48000) {
-                    display.showFrame(buf);
-                    return;
-                }
+        // Show the dialog frame (server renders latest user/reply conversation)
+        uint8_t* buf = ensureFrameBuf();
+        if (buf && ok) {
+            size_t frameLen = 48000;
+            if (http.getDialogFrame(buf, &frameLen) && frameLen == 48000) {
+                display.showFrame(buf);
+                beepTriple();  // response ready
+                return;
             }
-            display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
         }
+        // Fallback: local text
+        display.showDialog("你说：", ok ? reply : "网络不通喵~ 稍后再试试");
     }
 }
 

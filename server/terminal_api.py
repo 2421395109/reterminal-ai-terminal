@@ -58,6 +58,11 @@ def load_env() -> None:
             os.environ[key] = value.strip().strip('"')
 
 
+# ---------------------------------------------------------------- state ----
+# 最近一次对话 (POST /api/terminal/audio 时更新, dialog-frame 渲染用)
+_last_dialog: dict = {"user": "今天广州天气怎么样？",
+                      "reply": "主人稍等喵~ 让我看看广州今天的天气数据喵！"}
+
 # ---------------------------------------------------------------- helpers ----
 def stt(audio_bytes: bytes) -> str:
     """MiMo STT: multipart file upload → transcript."""
@@ -237,10 +242,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _handle_dialog_frame(self) -> None:
-        """对话界面位图 (48000 bytes). 演示阶段: 服务器端固定演示对话内容."""
+        """对话界面位图 (48000 bytes). 渲染最近一次 POST /audio 的真实对话."""
         try:
             from render_dialog import render_dialog_frame
-            data = render_dialog_frame()
+            data = render_dialog_frame(user_msg=_last_dialog.get("user", ""),
+                                       ai_msg=_last_dialog.get("reply", ""))
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
             return
@@ -293,10 +299,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             transcript = stt(audio_bytes)
             if not transcript:
-                self._send_json(502, {"error": "empty transcript"})
+                # 没听清(环境音/静音/无人说话): 友好兜底, 不报错
+                reply = "嗯…主人刚才说的我没听清喵~ 可以再靠近一点说一次吗？(=^･ω･^=)"
+                wav_path, url = tts(reply)
+                _last_dialog.update(user="(没听清)", reply=reply)
+                self._send_json(200, {
+                    "text": "",
+                    "reply": reply,
+                    "tts_url": url,
+                    "session": os.path.basename(wav_path).replace(".wav", ""),
+                })
                 return
             reply = llm(transcript)
             wav_path, url = tts(reply)
+            _last_dialog.update(user=transcript, reply=reply)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
             self._send_json(502, {"error": f"upstream HTTP {exc.code}: {detail}"})

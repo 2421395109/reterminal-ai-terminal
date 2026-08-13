@@ -10,24 +10,60 @@ bool HermesClient::begin(const char* serverUrl) {
     return true;
 }
 
-bool HermesClient::postAudio(const uint8_t* data, size_t len) {
+// POST WAV as multipart/form-data; returns true on 200 and fills reply/ttsUrl
+bool HermesClient::postAudio(const uint8_t* data, size_t len, String& reply, String& ttsUrl) {
     if (!WiFi.isConnected()) {
         Serial.println("[HTTP] WiFi not connected");
         return false;
     }
+
+    // Build multipart/form-data body: --boundary + file field (audio/wav)
+    String boundary = "----HermesTerminal";
+    boundary += String((uint32_t)esp_random(), HEX);
+
+    String head = "--" + boundary + "\r\n"
+                  "Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+                  "Content-Type: audio/wav\r\n\r\n";
+    String tail = "\r\n--" + boundary + "--\r\n";
+
+    // Allocate PSRAM for body: head + audio + tail
+    size_t bodyLen = head.length() + len + tail.length();
+    uint8_t* body = (uint8_t*)ps_malloc(bodyLen);
+    if (!body) {
+        Serial.println("[HTTP] OOM for multipart body");
+        return false;
+    }
+    memcpy(body, head.c_str(), head.length());
+    memcpy(body + head.length(), data, len);
+    memcpy(body + head.length() + len, tail.c_str(), tail.length());
 
     WiFiClient wifiClient;
     HTTPClient http;
     String url = _serverUrl + "/api/terminal/audio";
 
     http.begin(wifiClient, url);
-    http.addHeader("Content-Type", "audio/wav");
+    http.setTimeout(120000);  // STT+LLM+TTS can take a while
+    http.addHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-    int code = http.POST(const_cast<uint8_t*>(data), len);
+    int code = http.POST(body, bodyLen);
+    String resp = (code == HTTP_CODE_OK) ? http.getString() : "";
     http.end();
+    free(body);
 
-    Serial.printf("[HTTP] POST audio -> %d\n", code);
-    return code == HTTP_CODE_OK;
+    Serial.printf("[HTTP] POST audio -> %d (%d bytes)\n", code, resp.length());
+    if (code != HTTP_CODE_OK) {
+        Serial.printf("[HTTP] body: %.200s\n", resp.c_str());  // show error detail
+        return false;
+    }
+
+    reply = _extractJsonString(resp, "reply");
+    ttsUrl = _extractJsonString(resp, "tts_url");
+    // tts_url 是相对路径 (/tts/<session>.wav), 需拼上服务器地址
+    if (ttsUrl.length() > 0 && ttsUrl.startsWith("/")) {
+        ttsUrl = _serverUrl + ttsUrl;
+    }
+    Serial.printf("[HTTP] reply: %.60s...\n", reply.c_str());
+    return reply.length() > 0;
 }
 
 String HermesClient::getDisplayContent() {
@@ -200,27 +236,18 @@ String HermesClient::getReadingPage(int page) {
     return body;
 }
 
-bool HermesClient::getTTSData(uint8_t* buffer, size_t* len) {
+bool HermesClient::getTTSData(const char* url, uint8_t* buffer, size_t* len) {
     if (!WiFi.isConnected()) return false;
 
-    // Step 1: Get display content to extract TTS URL
-    String displayJson = getDisplayContent();
-    if (displayJson.length() == 0) return false;
-
-    String ttsUrl = _extractJsonString(displayJson, "tts_url");
-    if (ttsUrl.length() == 0) {
-        Serial.println("[HTTP] No tts_url in display response");
-        return false;
-    }
-
-    // Step 2: Download TTS audio
+    // Download TTS audio from absolute URL
     WiFiClient wifiClient;
     HTTPClient http;
-    http.begin(wifiClient, ttsUrl);
-    http.setTimeout(15000);
+    http.begin(wifiClient, url);
+    http.setTimeout(30000);
 
     int code = http.GET();
     if (code != HTTP_CODE_OK) {
+        Serial.printf("[HTTP] TTS GET -> %d\n", code);
         http.end();
         return false;
     }
