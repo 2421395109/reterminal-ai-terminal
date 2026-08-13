@@ -2,7 +2,7 @@
 
 AudioRecorder::AudioRecorder()
     : _recording(false), _done(false), _initialized(false), _buffer(nullptr),
-      _bufferSize(WAV_BUFFER_SIZE + 44), _dataSize(0), _taskHandle(nullptr), _i2s(nullptr) {}
+      _bufferSize(WAV_BUFFER_SIZE + 44), _dataSize(0), _taskHandle(nullptr), _rxHandle(nullptr) {}
 
 bool AudioRecorder::begin() {
     if (_initialized) return true;
@@ -14,31 +14,57 @@ bool AudioRecorder::begin() {
     }
 
     // Step 1: power up the onboard PDM microphone via TPS22916 load switch
+    // NOTE: 官方示例 E1001: SD_EN=GPIO16 (非39!), 与麦分属不同设备; 先拉高 SD_EN 再初始化麦
+    pinMode(16, OUTPUT);
+    digitalWrite(16, HIGH);
+    delay(10);
     pinMode(I2S_MIC_PWR_EN, OUTPUT);
     digitalWrite(I2S_MIC_PWR_EN, HIGH);
     delay(50);  // give the LDO and PDM decimation filter time to start up
 
-    // Step 2: configure I2S in PDM RX mode via ESP_I2S (new driver, 与 ESP-SR 统一)
-    _i2s = new I2SClass(I2S_NUM_0);
-    _i2s->setPinsPdmRx(I2S_MIC_CLK, I2S_MIC_SD);
-    if (!_i2s->begin(I2S_MODE_PDM_RX, SAMPLE_RATE,
-                     I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO,
-                     I2S_STD_SLOT_RIGHT)) {
-        Serial.println("[AudioRecorder] I2S PDM RX init failed");
-        delete _i2s;
-        _i2s = nullptr;
+    // Step 2: configure PDM RX via native ESP-IDF 5.x API (Seeed cookbook 参数)
+    // dn_sample_mode=16 倍下采样 (ESP_I2S 默认 8 倍, PDM 时钟不匹配板载麦), amplify_num=4 放大弱信号
+    i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chanCfg.dma_desc_num  = 8;
+    chanCfg.dma_frame_num = 512;
+    chanCfg.auto_clear    = true;
+
+    if (i2s_new_channel(&chanCfg, nullptr, &_rxHandle) != ESP_OK) {
+        Serial.println("[AudioRecorder] i2s_new_channel failed");
         return false;
     }
-    _i2s->setTimeout(1000);
+
+    i2s_pdm_rx_config_t pdmCfg = {};
+    pdmCfg.clk_cfg  = I2S_PDM_RX_CLK_DEFAULT_CONFIG(SAMPLE_RATE);
+    pdmCfg.clk_cfg.dn_sample_mode = I2S_PDM_DSR_16S;  // 16x 下采样 (与 legacy 一致)
+    pdmCfg.slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
+    // NOTE: ESP32-S3 无 PDM HP filter (SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER=0), 无 amplify_num 字段
+    pdmCfg.gpio_cfg.clk = (gpio_num_t)I2S_MIC_CLK;
+    pdmCfg.gpio_cfg.din = (gpio_num_t)I2S_MIC_SD;
+    pdmCfg.gpio_cfg.invert_flags.clk_inv = false;
+
+    if (i2s_channel_init_pdm_rx_mode(_rxHandle, &pdmCfg) != ESP_OK) {
+        Serial.println("[AudioRecorder] i2s_channel_init_pdm_rx_mode failed");
+        i2s_del_channel(_rxHandle);
+        _rxHandle = nullptr;
+        return false;
+    }
+    if (i2s_channel_enable(_rxHandle) != ESP_OK) {
+        Serial.println("[AudioRecorder] i2s_channel_enable failed");
+        i2s_del_channel(_rxHandle);
+        _rxHandle = nullptr;
+        return false;
+    }
 
     // Step 3: warm up — discard a few buffers so the PDM filter settles
     uint8_t dummy[512];
-    _i2s->readBytes((char*)dummy, sizeof(dummy));
-    _i2s->readBytes((char*)dummy, sizeof(dummy));
-    _i2s->readBytes((char*)dummy, sizeof(dummy));
+    size_t got = 0;
+    for (int i = 0; i < 3; i++) {
+        i2s_channel_read(_rxHandle, dummy, sizeof(dummy), &got, pdMS_TO_TICKS(500));
+    }
 
     _initialized = true;
-    Serial.println("[AudioRecorder] PDM mic initialized (PWR=38 CLK=42 DATA=41)");
+    Serial.println("[AudioRecorder] PDM mic initialized (native API, 16x dsr, amp=4)");
     return true;
 }
 
@@ -49,10 +75,10 @@ void AudioRecorder::end() {
         return;
     }
 
-    if (_i2s) {
-        _i2s->end();
-        delete _i2s;
-        _i2s = nullptr;
+    if (_rxHandle) {
+        i2s_channel_disable(_rxHandle);
+        i2s_del_channel(_rxHandle);
+        _rxHandle = nullptr;
     }
     _initialized = false;
     Serial.println("[AudioRecorder] PDM mic driver released");
@@ -79,8 +105,9 @@ void AudioRecorder::_recordTask(void* param) {
 
     while (bytesRead < totalBytes) {
         size_t toRead = min((size_t)512, totalBytes - bytesRead);
-        size_t actuallyRead = self->_i2s->readBytes((char*)(dataPtr + bytesRead), toRead);
-        if (actuallyRead == 0) break;  // timeout/error guard
+        size_t actuallyRead = 0;
+        esp_err_t err = i2s_channel_read(self->_rxHandle, dataPtr + bytesRead, toRead, &actuallyRead, pdMS_TO_TICKS(1000));
+        if (err != ESP_OK || actuallyRead == 0) break;  // timeout/error guard
         bytesRead += actuallyRead;
 
         // VAD: compute RMS over the latest window, detect end-of-speech silence

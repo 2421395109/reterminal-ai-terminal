@@ -35,6 +35,10 @@ static void onWakeEvent(sr_event_t event, int command_id, int phrase_id) {
 bool wakewordBegin() {
     if (wake_running) return true;
 
+    // 唤醒词监听使用内置 PDM 麦克风，和录音器复用同一组引脚。
+    // 官方示例: E1001 SD_EN=GPIO16, MIC_PWR_EN=GPIO38
+    pinMode(16, OUTPUT);
+    digitalWrite(16, HIGH);
     pinMode(WAKE_MIC_PWR_EN, OUTPUT);
     digitalWrite(WAKE_MIC_PWR_EN, HIGH);
     delay(50);

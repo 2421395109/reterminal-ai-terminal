@@ -207,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_dialog_frame()
         elif self.path.startswith("/api/terminal/frame"):
             self._handle_frame()
+        elif self.path.startswith("/api/terminal/last-dialog"):
+            self._send_json(200, _last_dialog)
         elif self.path.startswith("/api/terminal/display"):
             self._send_json(200, standby_content())
         elif self.path.startswith("/api/terminal/reading"):

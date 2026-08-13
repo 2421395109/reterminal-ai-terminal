@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#include "ESP_I2S.h"
+#include "driver/i2s_pdm.h"
 
 // PDM Microphone pins (reTerminal E1001 built-in mic — Seeed wiki confirmed)
 // PDM = Pulse Density Modulation, decoded by ESP32-S3 I2S peripheral in PDM mode
@@ -40,7 +40,7 @@ private:
     size_t _bufferSize;
     size_t _dataSize;
     TaskHandle_t _taskHandle;
-    I2SClass* _i2s;
+    i2s_chan_handle_t _rxHandle;
     static void _recordTask(void* param);
     void _writeWavHeader();
 };

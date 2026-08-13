@@ -49,6 +49,7 @@ void routeButton(ButtonState btn);
 void enterStandby();
 void startDialogRecording(bool playTone = true);
 void runMicTest();
+void dumpRecording();
 
 // Frame buffer (PSRAM)
 static uint8_t* frameBuf = nullptr;
@@ -128,6 +129,7 @@ void loop() {
             case 'R': fake = {KEY_RIGHT, BTN_SHORT_PRESS}; break;
             case 'B': fake = {KEY_LEFT, BTN_SHORT_PRESS}; break;
             case 'M': runMicTest(); break;
+            case 'W': dumpRecording(); break;   // 录音并串口 dump PCM (频谱分析)
             case 'X': display.testPattern(1); break;   // 全黑
             case 'Y': display.testPattern(2); break;   // 上半黑下半白
             case 'Z': display.testPattern(0); break;   // 全白
@@ -213,6 +215,37 @@ void routeButton(ButtonState btn) {
         case STATE_DIALOG_WAITING: handleDialogWaiting(btn); break;
         case STATE_READING: handleReading(btn); break;
     }
+}
+
+// 录音并串口 dump 前 2000 个 PCM 样本 (16-bit LE, 十六进制) — 用于频谱/波形分析
+void dumpRecording() {
+    Serial.println("[DumpRec] starting 2s recording...");
+    if (wakewordIsRunning()) wakewordEnd();
+    if (!recorder.isInitialized() && !recorder.begin()) {
+        Serial.println("[DumpRec] recorder init failed");
+        return;
+    }
+    if (recorder.isDone()) recorder.reset();
+    beepSingle();
+    recorder.startRecording();
+    unsigned long t0 = millis();
+    while (!recorder.isDone() && millis() - t0 < 3000) delay(20);
+    const uint8_t* buf = recorder.getBuffer();
+    size_t size = recorder.getSize();
+    Serial.printf("[DumpRec] captured %u bytes\n", size);
+    if (buf && size > 44) {
+        size_t n = min((size - 44) / 2, (size_t)2000);
+        const int16_t* pcm = (const int16_t*)(buf + 44);
+        Serial.print("[DumpRec] PCM:");
+        for (size_t i = 0; i < n; i++) {
+            if (i % 16 == 0) Serial.println();
+            Serial.printf("%04x ", (uint16_t)pcm[i]);
+        }
+        Serial.println();
+        Serial.println("[DumpRec] END");
+    }
+    recorder.reset();
+    enterStandby();
 }
 
 void enterStandby() {
