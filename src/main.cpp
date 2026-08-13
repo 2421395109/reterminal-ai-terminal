@@ -142,24 +142,20 @@ void enterReading() {
     currentPage = 1;
     totalPages = 1;
     currentState = STATE_READING;
-    if (wifi.isConnected()) {
-        String content = http.getReadingPage(currentPage);
-        if (content.length() > 0) {
-            // 简易解析: page/total/content
-            String json = content;
-            // (占位: 服务端阅读暂时用本地 showReading 渲染)
-            display.showReading(content, currentPage, totalPages);
-        }
-    }
-    // TODO: 阅读模式也走服务器渲染 frame
+    gotoReadingPage(1);
 }
 
 void gotoReadingPage(int page) {
     if (!wifi.isConnected()) return;
-    currentPage = page;
-    String content = http.getReadingPage(currentPage);
-    if (content.length() > 0) {
-        display.showReading(content, currentPage, totalPages);
+    uint8_t* buf = ensureFrameBuf();
+    if (!buf) return;
+    size_t frameLen = 48000;
+    if (http.getReadingFrame(buf, &frameLen, page) && frameLen == 48000) {
+        display.showFrame(buf);
+        currentPage = page;
+        totalPages = http.getLastTotalPages();
+        if (totalPages < 1) totalPages = 1;
+        Serial.printf("[Reading] page %d/%d\n", currentPage, totalPages);
     }
 }
 

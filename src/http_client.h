@@ -10,10 +10,13 @@ public:
     String getDisplayContent();
     bool getFrame(uint8_t* buffer, size_t* len);
     bool getDialogFrame(uint8_t* buffer, size_t* len);
+    bool getReadingFrame(uint8_t* buffer, size_t* len, int page);
     String getReadingPage(int page);
     bool getTTSData(uint8_t* buffer, size_t* len);
+    int getLastTotalPages() { return _lastTotalPages; }
 
 private:
     String _serverUrl;
+    int _lastTotalPages = 0;
     String _extractJsonString(const String& json, const char* key);
 };

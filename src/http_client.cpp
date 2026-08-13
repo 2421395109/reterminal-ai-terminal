@@ -132,6 +132,56 @@ bool HermesClient::getDialogFrame(uint8_t* buffer, size_t* len) {
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
+// Download rendered reading frame (48000 bytes)
+bool HermesClient::getReadingFrame(uint8_t* buffer, size_t* len, int page) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/reading-frame?page=" + String(page);
+
+    http.begin(wifiClient, url);
+    http.setTimeout(15000);
+    const char* headerKeys[] = {"X-Total-Pages"};
+    http.collectHeaders(headerKeys, 1);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        Serial.printf("[HTTP] reading-frame -> %d\n", code);
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        http.end();
+        return false;
+    }
+
+    // Total pages from header
+    String totalStr = http.header("X-Total-Pages");
+    if (totalStr.length() > 0) {
+        _lastTotalPages = totalStr.toInt();
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+    Serial.printf("[HTTP] Reading frame p%d: %d bytes (total=%d)\n", page, (int)totalRead, _lastTotalPages);
+    return totalRead == (size_t)contentLength && totalRead > 0;
+}
+
 String HermesClient::getReadingPage(int page) {
     if (!WiFi.isConnected()) return "";
 

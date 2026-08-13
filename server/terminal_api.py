@@ -186,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/healthz"):
             self._send_json(200, {"status": "ok"})
+        elif self.path.startswith("/api/terminal/reading-frame"):
+            self._handle_reading_frame()
         elif self.path.startswith("/api/terminal/dialog-frame"):
             self._handle_dialog_frame()
         elif self.path.startswith("/api/terminal/frame"):
@@ -209,6 +211,30 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(502, {"error": f"render failed: {exc}"})
             return
         self._send_raw(data)
+
+    def _handle_reading_frame(self) -> None:
+        """阅读模式位图 (48000 bytes). 从 reading.txt 分页. 响应头 X-Total-Pages 携带总页数."""
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            page = max(1, int(q.get("page", ["1"])[0]))
+        except ValueError:
+            page = 1
+        try:
+            from render_reading import read_reading_file, render_reading_frame
+            pages = read_reading_file()
+            page = min(page, len(pages))
+            data = render_reading_frame(pages[page - 1], page, len(pages))
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"render failed: {exc}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Total-Pages", str(len(pages)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _handle_dialog_frame(self) -> None:
         """对话界面位图 (48000 bytes). 演示阶段: 服务器端固定演示对话内容."""
