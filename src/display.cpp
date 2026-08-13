@@ -22,9 +22,10 @@ bool Display::begin() {
     _canvas = new GFXcanvas1(SCREEN_W, SCREEN_H);
 
     hspi.begin(PIN_SCK, -1, PIN_MOSI, -1);
-    _display->epd2.selectSPI(hspi, SPISettings(2000000, MSBFIRST, SPI_MODE0));
+    _display->epd2.selectSPI(hspi, SPISettings(4000000, MSBFIRST, SPI_MODE0));
 
-    _display->init(0, true, 50, false);
+    // 官方示例参数: 115200 串口诊断, 2ms reset pulse (Waveshare/Seeed "clever" reset 电路)
+    _display->init(115200, true, 2, false);
     _display->setRotation(0);
     _display->setTextColor(GxEPD_BLACK);
     _display->setTextWrap(false);
@@ -38,11 +39,11 @@ bool Display::begin() {
     return true;
 }
 
-// Blit canvas framebuffer to e-paper and refresh
+// Blit canvas framebuffer to e-paper and refresh (单次刷新, 不叠加 display())
 void Display::_flush() {
     // canvas: 1=black, 0=white. GxEPD2 drawImage invert=true maps 1->black.
+    // NOTE: GDEY075T7::drawImage() 内部已调用 refresh() 完成刷新, 不要再调 display()
     _display->drawImage(_canvas->getBuffer(), 0, 0, SCREEN_W, SCREEN_H, true, false, false);
-    _display->display(false);
 }
 
 void Display::setMode(DisplayMode mode) {
@@ -158,10 +159,22 @@ void Display::clear() {
     _flush();
 }
 
+// 纯色测试: 0=全白, 1=全黑, 2=上半黑下半白 — 验证物理屏幕能否被真正驱动
+void Display::testPattern(uint8_t mode) {
+    _canvas->fillScreen(0);
+    if (mode == 1) {
+        _canvas->fillScreen(1);
+    } else if (mode == 2) {
+        _canvas->fillRect(0, 0, SCREEN_W, SCREEN_H / 2, 1);
+    }
+    _flush();
+    Serial.printf("[Display] testPattern %d flushed\n", mode);
+}
+
 // Display a server-rendered frame (48000 bytes, GxEPD2 native: 0x00=black, 0xFF=white)
 void Display::showFrame(const uint8_t* data) {
+    // GDEY075T7::drawImage() 内部已 refresh(), 不再调 display(false) 避免空 buffer 覆盖
     _display->drawImage(data, 0, 0, SCREEN_W, SCREEN_H, false, false, false);
-    _display->display(false);
     // Mirror into canvas (canvas: 1=black, opposite polarity) so dumpFramebuffer works
     uint8_t* cb = _canvas->getBuffer();
     for (uint32_t i = 0; i < 48000; i++) {

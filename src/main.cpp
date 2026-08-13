@@ -128,6 +128,9 @@ void loop() {
             case 'R': fake = {KEY_RIGHT, BTN_SHORT_PRESS}; break;
             case 'B': fake = {KEY_LEFT, BTN_SHORT_PRESS}; break;
             case 'M': runMicTest(); break;
+            case 'X': display.testPattern(1); break;   // 全黑
+            case 'Y': display.testPattern(2); break;   // 上半黑下半白
+            case 'Z': display.testPattern(0); break;   // 全白
         }
         if (fake.event != BTN_NONE) {
             Serial.printf("[Cmd] key=%d event=%d\n", fake.key, fake.event);

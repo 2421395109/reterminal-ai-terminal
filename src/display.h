@@ -35,6 +35,7 @@ public:
     DisplayMode getMode();
     void showFrame(const uint8_t* data);
     void dumpFramebuffer();
+    void testPattern(uint8_t mode);
 
 private:
     DisplayDriver* _display;
