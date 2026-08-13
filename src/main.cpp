@@ -39,6 +39,25 @@ void handleStandby(ButtonEvent evt);
 void handleDialogRecording(ButtonEvent evt);
 void handleDialogWaiting(ButtonEvent evt);
 void handleReading(ButtonEvent evt);
+void refreshStandby();
+
+// Simple JSON string extractor (tolerates spaces after colon)
+String jsonStr(const String& json, const char* key) {
+    String search = String("\"") + key + "\"";
+    int start = json.indexOf(search);
+    if (start < 0) return "";
+    start += search.length();
+    // Skip whitespace and colon
+    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
+    if (start >= (int)json.length() || json[start] != ':') return "";
+    start++;
+    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
+    if (start >= (int)json.length() || json[start] != '"') return "";
+    start++;
+    int end = json.indexOf("\"", start);
+    if (end < 0) return "";
+    return json.substring(start, end);
+}
 
 void setup() {
     Serial.begin(115200);
@@ -57,7 +76,11 @@ void setup() {
     // Audio modules init later (need confirmed I2S pins)
 
     // Show initial standby
-    display.showStandby("--:--", "Connecting...", "");
+    if (wifi.isConnected()) {
+        refreshStandby();   // Fetch real content immediately
+    } else {
+        display.showStandby("--:--", "", "Connecting...", "");
+    }
 }
 
 void loop() {
@@ -80,16 +103,25 @@ void loop() {
     }
 }
 
+void refreshStandby() {
+    if (!wifi.isConnected()) return;
+    String content = http.getDisplayContent();
+    if (content.length() > 0) {
+        String time = jsonStr(content, "time");
+        String date = jsonStr(content, "date");
+        String weather = jsonStr(content, "weather");
+        String todo = jsonStr(content, "todo");
+        if (time.length() == 0) time = "--:--";
+        display.showStandby(time, date, weather, todo);
+        Serial.printf("[Standby] %s | %s | %s\n", time.c_str(), weather.c_str(), todo.c_str());
+    }
+}
+
 void handleStandby(ButtonEvent evt) {
     // Periodic refresh
     if (millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
         lastStandbyRefresh = millis();
-        if (wifi.isConnected()) {
-            String content = http.getDisplayContent();
-            if (content.length() > 0) {
-                display.showStandby("Hermes", content, "");
-            }
-        }
+        refreshStandby();
     }
 
     // Button events
@@ -123,7 +155,7 @@ void handleDialogWaiting(ButtonEvent evt) {
     // Timeout back to standby
     if (millis() - dialogSilenceStart > DIALOG_TIMEOUT_MS) {
         Serial.println("[State] DIALOG -> STANDBY (timeout)");
-        display.showStandby("Hermes", "待机中...", "短按:对话 | 长按:阅读");
+        display.showStandby("--:--", "", "待机中...", "");
         currentState = STATE_STANDBY;
     }
 
@@ -136,7 +168,7 @@ void handleDialogWaiting(ButtonEvent evt) {
 void handleReading(ButtonEvent evt) {
     if (evt == BTN_LONG_PRESS) {
         Serial.println("[State] READING -> STANDBY");
-        display.showStandby("Hermes", "待机中...", "短按:对话 | 长按:阅读");
+        display.showStandby("--:--", "", "待机中...", "");
         currentState = STATE_STANDBY;
         return;
     }

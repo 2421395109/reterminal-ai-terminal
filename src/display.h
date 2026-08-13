@@ -27,7 +27,7 @@ class Display {
 public:
     Display();
     bool begin();
-    void showStandby(const String& time, const String& weather, const String& todo);
+    void showStandby(const String& time, const String& date, const String& weather, const String& todo);
     void showDialog(const String& userMsg, const String& aiMsg);
     void showReading(const String& content, int page, int total);
     void clear();

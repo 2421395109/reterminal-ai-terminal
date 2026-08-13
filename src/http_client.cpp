@@ -117,15 +117,19 @@ bool HermesClient::getTTSData(uint8_t* buffer, size_t* len) {
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
-// Simple JSON string extractor (no ArduinoJson dependency)
+// Simple JSON string extractor (tolerates spaces after colon)
 String HermesClient::_extractJsonString(const String& json, const char* key) {
-    String search = String("\"") + key + "\":\"";
+    String search = String("\"") + key + "\"";
     int start = json.indexOf(search);
     if (start < 0) return "";
-
     start += search.length();
+    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
+    if (start >= (int)json.length() || json[start] != ':') return "";
+    start++;
+    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
+    if (start >= (int)json.length() || json[start] != '"') return "";
+    start++;
     int end = json.indexOf("\"", start);
     if (end < 0) return "";
-
     return json.substring(start, end);
 }

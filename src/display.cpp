@@ -52,7 +52,7 @@ void Display::_drawFooter(const String& hint) {
     _display->print(hint);
 }
 
-void Display::showStandby(const String& time, const String& weather, const String& todo) {
+void Display::showStandby(const String& time, const String& date, const String& weather, const String& todo) {
     if (_mode != MODE_STANDBY) {
         _display->fillScreen(GxEPD_WHITE);
     }
@@ -65,12 +65,20 @@ void Display::showStandby(const String& time, const String& weather, const Strin
     _display->setCursor((SCREEN_W - w) / 2, 80);
     _display->print(time);
 
+    // Date
     _display->setFont(&FreeSansBold12pt7b);
-    _display->setCursor(16, 140);
+    _display->getTextBounds(date, 0, 0, &x, &y, &w, &h);
+    _display->setCursor((SCREEN_W - w) / 2, 120);
+    _display->print(date);
+
+    // Weather
+    _display->setFont(&FreeSansBold12pt7b);
+    _display->setCursor(16, 170);
     _display->print(weather);
 
+    // Todo
     _display->setFont(&FreeMonoBold12pt7b);
-    _display->setCursor(16, 200);
+    _display->setCursor(16, 220);
     _display->print(todo);
 
     _drawFooter("短按:对话 | 长按:阅读");
