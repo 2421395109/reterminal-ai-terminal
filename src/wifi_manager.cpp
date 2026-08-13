@@ -1,9 +1,28 @@
 #include "wifi_manager.h"
+#include "secrets.h"
 
 bool WiFiManager::begin() {
     Serial.println("[WiFi] Starting...");
     WiFi.mode(WIFI_STA);
 
+    // Dev stage: use hardcoded credentials from secrets.h first
+    if (WIFI_SSID[0] != '\0') {
+        Serial.printf("[WiFi] Using secrets.h credentials: %s\n", WIFI_SSID);
+        WiFi.begin(WIFI_SSID, WIFI_PASS);
+        unsigned long start = millis();
+        while (WiFi.status() != WL_CONNECTED && millis() - start < 30000) {
+            delay(500);
+            Serial.print(".");
+        }
+        Serial.println();
+        if (isConnected()) {
+            Serial.printf("[WiFi] Connected! IP: %s\n", WiFi.localIP().toString().c_str());
+            return true;
+        }
+        Serial.println("[WiFi] secrets.h connection failed");
+    }
+
+    // Fallback: saved Preferences credentials
     if (connectSaved()) {
         return true;
     }
@@ -55,14 +74,12 @@ void WiFiManager::startSmartConfig() {
 
     if (WiFi.smartConfigDone()) {
         Serial.println("[WiFi] SmartConfig received credentials");
-        // Wait for connection
         start = millis();
         while (WiFi.status() != WL_CONNECTED && millis() - start < 30000) {
             delay(500);
         }
 
         if (isConnected()) {
-            // Save credentials
             prefs.begin("wifi", false);
             prefs.putString("ssid", WiFi.SSID());
             prefs.putString("password", WiFi.psk());

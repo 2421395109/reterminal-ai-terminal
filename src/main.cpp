@@ -5,6 +5,7 @@
 #include "button.h"
 #include "audio_recorder.h"
 #include "audio_player.h"
+#include "secrets.h"
 
 // Global objects
 WiFiManager wifi;
@@ -50,7 +51,7 @@ void setup() {
 
     // Init modules
     wifi.begin();
-    http.begin("http://192.168.31.204:8420");
+    http.begin(HERMES_SERVER);
     display.begin();
     button.begin();
     // Audio modules init later (need confirmed I2S pins)
@@ -86,8 +87,6 @@ void handleStandby(ButtonEvent evt) {
         if (wifi.isConnected()) {
             String content = http.getDisplayContent();
             if (content.length() > 0) {
-                // Parse JSON and update display
-                // For now, just show the raw content
                 display.showStandby("Hermes", content, "");
             }
         }
@@ -96,8 +95,6 @@ void handleStandby(ButtonEvent evt) {
     // Button events
     if (evt == BTN_SHORT_PRESS) {
         Serial.println("[State] STANDBY -> DIALOG_RECORDING");
-        // TODO: Start recording when mic pins confirmed
-        // recorder.startRecording();
         currentState = STATE_DIALOG_RECORDING;
     } else if (evt == BTN_LONG_PRESS) {
         Serial.println("[State] STANDBY -> READING");
@@ -114,12 +111,10 @@ void handleStandby(ButtonEvent evt) {
 
 void handleDialogRecording(ButtonEvent evt) {
     // TODO: When recording is done, upload and get response
-    // For now, simulate a dialog turn
     currentState = STATE_DIALOG_WAITING;
     dialogSilenceStart = millis();
 
     if (wifi.isConnected()) {
-        // Simulated: show a demo dialog
         display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
     }
 }
@@ -148,7 +143,6 @@ void handleReading(ButtonEvent evt) {
 
     // Left/Right button for page flip
     if (evt == BTN_SHORT_PRESS) {
-        // TODO: Determine which button (left=prev, right=next)
         if (currentPage < totalPages) {
             currentPage++;
         } else {
