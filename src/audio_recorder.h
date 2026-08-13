@@ -10,8 +10,8 @@
 
 // Audio config
 #define SAMPLE_RATE     16000
-#define RECORD_SECONDS  10
-#define WAV_BUFFER_SIZE (SAMPLE_RATE * RECORD_SECONDS * 2)  // 16-bit mono = 320KB
+#define RECORD_SECONDS  5
+#define WAV_BUFFER_SIZE (SAMPLE_RATE * RECORD_SECONDS * 2)  // 16-bit mono = 160KB
 
 class AudioRecorder {
 public:

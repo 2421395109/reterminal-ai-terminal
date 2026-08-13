@@ -43,6 +43,7 @@ void refreshStandby();
 void enterReading();
 void gotoReadingPage(int page);
 void routeButton(ButtonState btn);
+void runMicTest();
 
 // Frame buffer (PSRAM)
 static uint8_t* frameBuf = nullptr;
@@ -52,6 +53,22 @@ static uint8_t* ensureFrameBuf() {
     }
     return frameBuf;
 }
+
+// Buzzer (GPIO45, onboard passive buzzer) — alert patterns per Seeed wiki
+// Uses direct LEDC API (core 3.x tone() has a queue/LEDC-init bug on this board)
+#define BUZZER_PIN   45
+#define BUZZER_CHAN  0
+void beep(int freq, int durationMs) {
+    ledcSetup(BUZZER_CHAN, freq, 8);
+    ledcAttachPin(BUZZER_PIN, BUZZER_CHAN);
+    ledcWrite(BUZZER_CHAN, 128);   // 50% duty
+    delay(durationMs);
+    ledcWrite(BUZZER_CHAN, 0);
+    ledcDetachPin(BUZZER_PIN);
+}
+void beepSingle() { beep(1500, 120); }              // confirm: start listening
+void beepDouble() { beep(2000, 80); delay(90); beep(2000, 80); }  // done speaking
+void beepTriple() { beep(1500, 80); delay(90); beep(1800, 80); delay(90); beep(2200, 120); }  // response ready
 
 void setup() {
     Serial.begin(115200);
@@ -80,6 +97,7 @@ void setup() {
 void loop() {
     // Serial commands for remote testing:
     //   D=dump screen, S=SELECT short, T=SELECT long, R=RIGHT short, B=LEFT short
+    //   M=mic test: record 3s, report sample stats (nonzero ratio, peak, rms)
     if (Serial.available()) {
         char c = Serial.read();
         ButtonState fake = {KEY_NONE, BTN_NONE};
@@ -89,6 +107,7 @@ void loop() {
             case 'T': fake = {KEY_SELECT, BTN_LONG_PRESS}; break;
             case 'R': fake = {KEY_RIGHT, BTN_SHORT_PRESS}; break;
             case 'B': fake = {KEY_LEFT, BTN_SHORT_PRESS}; break;
+            case 'M': runMicTest(); break;
         }
         if (fake.event != BTN_NONE) {
             Serial.printf("[Cmd] key=%d event=%d\n", fake.key, fake.event);
@@ -101,6 +120,52 @@ void loop() {
     if (btn.event != BTN_NONE) {
         routeButton(btn);
     }
+}
+
+// Mic self-test: record 3s, then report stats so we can verify audio is real
+void runMicTest() {
+    Serial.println("[MicTest] starting 5s recording...");
+    if (recorder.isDone()) recorder.reset();
+    if (recorder.isRecording()) { Serial.println("[MicTest] already recording, abort"); return; }
+
+    // Temporarily shorten record window by using a fixed 3s capture:
+    // (RECORD_SECONDS is 10s at compile time; for the test we just read 3s worth)
+    beepSingle();
+    recorder.startRecording();
+
+    // Wait for the 5s record window to finish (plus margin)
+    unsigned long t0 = millis();
+    while (!recorder.isDone() && millis() - t0 < 6000) {
+        delay(50);
+    }
+
+    const uint8_t* buf = recorder.getBuffer();
+    size_t size = recorder.getSize();
+    if (!buf || size <= 44) {
+        Serial.printf("[MicTest] FAIL: no data (size=%u)\n", size);
+        return;
+    }
+
+    // Analyze PCM samples (16-bit LE, mono, skip 44-byte WAV header)
+    size_t samples = (size - 44) / 2;
+    double sumSq = 0;
+    int32_t peak = 0;
+    uint32_t nonzero = 0;
+    const int16_t* pcm = (const int16_t*)(buf + 44);
+    for (size_t i = 0; i < samples; i++) {
+        int32_t v = pcm[i];
+        int32_t a = v < 0 ? -v : v;
+        if (a > peak) peak = a;
+        if (a > 32) nonzero++;   // ignore near-silent noise floor
+        sumSq += (double)v * v;
+    }
+    double rms = sqrt(sumSq / samples);
+    Serial.printf("[MicTest] bytes=%u samples=%u peak=%d rms=%.1f nonzero=%u (%.1f%%)\n",
+                  size, samples, peak, rms, nonzero,
+                  samples ? 100.0 * nonzero / samples : 0.0);
+    Serial.println(peak > 200 ? "[MicTest] PASS: mic captured real audio"
+                              : "[MicTest] WARN: mostly silence — check PDM wiring/power");
+    recorder.reset();
 }
 
 void routeButton(ButtonState btn) {
@@ -133,6 +198,9 @@ void handleStandby(ButtonState btn) {
 
     if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> DIALOG (SELECT short)");
+        beepSingle();  // "start listening" confirm
+        if (recorder.isDone()) recorder.reset();
+        if (!recorder.isRecording()) recorder.startRecording();
         currentState = STATE_DIALOG_RECORDING;
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> READING (SELECT long)");
@@ -162,20 +230,26 @@ void gotoReadingPage(int page) {
 }
 
 void handleDialogRecording(ButtonState btn) {
-    // TODO: When recording is done, upload and get response
-    currentState = STATE_DIALOG_WAITING;
-    dialogSilenceStart = millis();
+    // Wait for recording to finish (fixed 10s window), then move to waiting
+    if (recorder.isDone()) {
+        beepDouble();  // "done speaking"
+        size_t size = recorder.getSize();
+        Serial.printf("[Rec] captured %u bytes\n", size);
 
-    if (wifi.isConnected()) {
-        uint8_t* buf = ensureFrameBuf();
-        if (buf) {
-            size_t frameLen = 48000;
-            if (http.getDialogFrame(buf, &frameLen) && frameLen == 48000) {
-                display.showFrame(buf);
-                return;
+        currentState = STATE_DIALOG_WAITING;
+        dialogSilenceStart = millis();
+
+        if (wifi.isConnected()) {
+            uint8_t* buf = ensureFrameBuf();
+            if (buf) {
+                size_t frameLen = 48000;
+                if (http.getDialogFrame(buf, &frameLen) && frameLen == 48000) {
+                    display.showFrame(buf);
+                    return;
+                }
             }
+            display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
         }
-        display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
     }
 }
 
