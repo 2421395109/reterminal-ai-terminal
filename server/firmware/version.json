@@ -1,4 +1,4 @@
 {
-  "version": "1.0.1",
-  "note": "OTA baseline v1.0.1 (telemetry fw tag)"
+  "version": "1.0.2",
+  "note": "顶栏 UI: 品牌后版本号 + WiFi信号 + 电池百分比 (telemetry rssi/batt)"
 }

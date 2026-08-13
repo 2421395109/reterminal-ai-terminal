@@ -91,6 +91,27 @@ void beepSingle() { beep(1500, 120); }              // confirm: start listening
 void beepDouble() { beep(2000, 80); delay(90); beep(2000, 80); }  // done speaking
 void beepTriple() { beep(1500, 80); delay(90); beep(1800, 80); delay(90); beep(2200, 120); }  // response ready
 
+// ── 电池采样 (官方 Battery_Monitor 公式) ─────────────────────────────
+// GPIO1 = VBAT ADC, GPIO21 = 采样使能; analogReadMilliVolts(1) 为分压后电压, ×2 = 实际电池电压
+#define BATTERY_ADC_PIN    1
+#define BATTERY_ENABLE_PIN 21
+int readBatteryPercent() {
+    pinMode(BATTERY_ENABLE_PIN, OUTPUT);
+    digitalWrite(BATTERY_ENABLE_PIN, HIGH);
+    delay(5);
+    analogReadResolution(12);
+    analogSetPinAttenuation(BATTERY_ADC_PIN, ADC_11db);
+    int mv = analogReadMilliVolts(BATTERY_ADC_PIN);
+    digitalWrite(BATTERY_ENABLE_PIN, LOW);
+    float v = mv / 1000.0f * 2.0f;   // 2x 分压 → 实际电压
+    // 锂电 3.0-4.2V 线性映射到 0-100%
+    int pct = (int)((v - 3.0f) / (4.2f - 3.0f) * 100.0f);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    Serial.printf("[Batt] mv=%d V=%.2f pct=%d\n", mv, v, pct);
+    return pct;
+}
+
 void setup() {
     Serial.begin(115200);
     delay(1000);
@@ -346,11 +367,13 @@ void startDialogRecording(bool playTone) {
 void refreshStandby() {
     if (!wifi.isConnected()) return;
 
-    // 读 SHT4x 温湿度并上报服务器 (待机帧渲染用)
+    // 读 SHT4x 温湿度 + WiFi RSSI + 电池电量, 上报服务器 (待机帧顶栏渲染用)
     if (sensor.isPresent()) {
         float t = 0, h = 0;
         if (sensor.read(t, h)) {
-            http.postTelemetry(t, h);
+            int rssi = WiFi.RSSI();
+            int batt = readBatteryPercent();
+            http.postTelemetry(t, h, rssi, batt);
         }
     }
 

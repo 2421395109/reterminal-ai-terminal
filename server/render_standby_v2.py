@@ -45,9 +45,63 @@ def _font(kind, size, weight=None):
     return f
 
 
+def _draw_wifi_icon(draw, cx, cy_top, level):
+    """WiFi 信号图标: 底部中心向上 4 级同心弧 + 顶部圆点. level=0..4."""
+    if level <= 0:
+        # 无信号: 只画顶部圆点 + 最小弧 (或留空)
+        pass
+    cy_base = cy_top + 20
+    r_dot = 2.5
+    draw.ellipse((cx - r_dot, cy_top - r_dot, cx + r_dot, cy_top + r_dot),
+                 outline=BLACK, width=2)
+    radii = [5, 9, 13, 17]
+    for i in range(4):
+        r = radii[i]
+        if i < level:
+            # PIL arc 角度: 0°=3点方向顺时针; 180→360 画上半圆
+            draw.arc((cx - r, cy_base - r, cx + r, cy_base + r),
+                     180, 360, fill=BLACK, width=2)
+
+
+def _draw_battery_icon(draw, x, y, pct):
+    """电池图标: 矩形外壳 + 正极突起 + 按百分比 4 段填充. pct=None 时显示空框."""
+    w, h = 34, 16
+    draw.rectangle((x, y, x + w, y + h), outline=BLACK, width=2)
+    draw.rectangle((x + w, y + 5, x + w + 4, y + 11), outline=BLACK, width=2)
+    inner_x0, inner_y0, inner_x1, inner_y1 = x + 3, y + 3, x + w - 3, y + h - 3
+    segs = 0
+    if pct is not None:
+        segs = int(round(max(0, min(100, pct)) / 25.0))
+    seg_w = (inner_x1 - inner_x0) / 4.0
+    for i in range(segs):
+        draw.rectangle((inner_x0 + i * seg_w, inner_y0,
+                        inner_x0 + (i + 1) * seg_w - 1, inner_y1), fill=BLACK)
+
+
+def _rssi_level(rssi):
+    """RSSI(dBm) → 信号格数 0-4."""
+    if rssi is None:
+        return 0
+    if rssi >= -50:
+        return 4
+    if rssi >= -60:
+        return 3
+    if rssi >= -70:
+        return 2
+    if rssi >= -80:
+        return 1
+    return 0
+
+
 def render_standby_frame(time_str=None, date_str=None,
-                         weather="广州 晴 32°C", indoor="", todo="待办: 无") -> bytes:
-    """渲染现代化待机界面 → GxEPD2 native 位图 bytes."""
+                         weather="广州 晴 32°C", indoor="", todo="待办: 无",
+                         version=None, rssi=None, battery=None) -> bytes:
+    """渲染现代化待机界面 → GxEPD2 native 位图 bytes.
+
+    version: 固件版本号 (如 "1.0.1"), 显示在左上角品牌后; None 显示 "v--".
+    rssi:    WiFi 信号强度 dBm, 转 0-4 格图标; None 显示 0 格.
+    battery: 电池电量百分比 0-100, 画电池图标 + 百分比文字; None 显示 "--".
+    """
     if time_str is None:
         time_str = time.strftime("%H:%M")
     if date_str is None:
@@ -63,12 +117,24 @@ def render_standby_frame(time_str=None, date_str=None,
     f_weather = _font("cjk-reg", 18)
     f_todo = _font("cjk-reg", 17)
     f_footer = _font("cjk-reg", 14)
+    f_brand = _font("cjk-bold", 16)
+    f_meta = _font("cjk-reg", 13)
 
-    # ── 顶栏: 左侧品牌, 右侧连接状态 ──────────────────────────
-    draw.text((20, 14), "小墨桌面", font=_font("cjk-bold", 16), fill=BLACK)
-    status = "● WiFi"  # 连接状态
-    sw = draw.textlength(status, font=_font("cjk-reg", 13))
-    draw.text((W - 20 - sw, 16), status, font=_font("cjk-reg", 13), fill=BLACK)
+    # ── 顶栏: 左侧品牌+版本, 右侧 WiFi 信号 + 电量 ──────────────
+    draw.text((20, 14), "小墨桌面", font=f_brand, fill=BLACK)
+    vtext = ("v" + version) if version else "v--"
+    vx = 20 + draw.textlength("小墨桌面", font=f_brand) + 5
+    draw.text((vx, 17), vtext, font=f_meta, fill=BLACK)
+
+    # 右上: 电池图标 + 百分比文字, 再左 WiFi 图标
+    bat_y = 13
+    bat_x = W - 20 - 38          # 含正极突起
+    pct_text = f"{battery}%" if battery is not None else "--"
+    ptw = draw.textlength(pct_text, font=f_meta)
+    draw.text((bat_x - 8 - ptw, bat_y + 2), pct_text, font=f_meta, fill=BLACK)
+    _draw_battery_icon(draw, bat_x, bat_y, battery)
+    wifi_cx = bat_x - 16 - ptw - 8 - 14   # 图标中心
+    _draw_wifi_icon(draw, wifi_cx, bat_y, _rssi_level(rssi))
     # 顶栏分隔线
     draw.line((20, 44, W - 20, 44), fill=BLACK, width=2)
 

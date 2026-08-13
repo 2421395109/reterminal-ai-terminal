@@ -4,15 +4,15 @@
 #include <HTTPClient.h>
 #include <Arduino.h>
 
-// 当前固件版本 (OTA 对比用; 与服务端 firmware/version.json 对照)
-#define FIRMWARE_VERSION "1.0.1"
+// 当前固件版本 (OTA 对比用; 与服务端 firmware/version.json 对照; 待机页顶栏同源显示)
+#define FIRMWARE_VERSION "1.0.2"
 
 class HermesClient {
 public:
     bool begin(const char* serverUrl);
     bool postAudio(const uint8_t* data, size_t len, String& reply, String& ttsUrl);
     bool getTTSData(const char* url, uint8_t* buffer, size_t* len);
-    bool postTelemetry(float tempC, float humRH);
+    bool postTelemetry(float tempC, float humRH, int rssiDbm, int batteryPct);
     String getDisplayContent();
     bool getFrame(uint8_t* buffer, size_t* len);
     bool getDialogFrame(uint8_t* buffer, size_t* len);

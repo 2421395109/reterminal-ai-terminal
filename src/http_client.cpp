@@ -66,16 +66,19 @@ bool HermesClient::postAudio(const uint8_t* data, size_t len, String& reply, Str
     return reply.length() > 0;
 }
 
-// POST SHT4x telemetry (temp/hum) to server for standby rendering
-bool HermesClient::postTelemetry(float tempC, float humRH) {
+// POST SHT4x telemetry + WiFi RSSI + battery to server for standby rendering
+bool HermesClient::postTelemetry(float tempC, float humRH, int rssiDbm, int batteryPct) {
     if (!WiFi.isConnected()) return false;
 
     WiFiClient wifiClient;
     HTTPClient http;
-    // URL 带固件版本, 服务端日志可确认 OTA 后版本切换
+    // URL 带固件版本, 服务端日志可确认 OTA 后版本切换; 顶栏 UI 版本号也从 fw 参数同步
     String url = _serverUrl + "/api/terminal/telemetry?fw=" + String(FIRMWARE_VERSION);
 
-    String body = "{\"temp\":" + String(tempC, 1) + ",\"hum\":" + String(humRH, 0) + "}";
+    String body = "{\"temp\":" + String(tempC, 1) +
+                  ",\"hum\":" + String(humRH, 0) +
+                  ",\"rssi\":" + String(rssiDbm) +
+                  ",\"batt\":" + String(batteryPct) + "}";
 
     http.begin(wifiClient, url);
     http.setTimeout(5000);

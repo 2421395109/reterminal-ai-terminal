@@ -87,7 +87,8 @@ def _save_raw_recording(audio_bytes: bytes) -> str | None:
         return None
 
 # 最近一次终端遥测 (POST /api/terminal/telemetry 时更新, 待机渲染用)
-_last_telemetry: dict = {"temp": None, "hum": None}
+# fw=固件版本(URL 参数), rssi=WiFi 信号, batt=电池百分比 — 顶栏 UI 数据源
+_last_telemetry: dict = {"temp": None, "hum": None, "rssi": None, "batt": None, "fw": None}
 
 # ---------------------------------------------------------------- helpers ----
 def stt(audio_bytes: bytes) -> str:
@@ -266,6 +267,17 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             self._send_json(404, {"error": "firmware not available"})
 
+    def _firmware_version(self) -> str:
+        """待机页显示的固件版本: 优先设备上报的实际运行版本(fw 参数), 否则服务端最新版本. 保证 UI 与 OTA 版本天然同步."""
+        if _last_telemetry.get("fw"):
+            return _last_telemetry["fw"]
+        vf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmware", "version.json")
+        try:
+            with open(vf) as f:
+                return json.load(f).get("version", "")
+        except Exception:  # noqa: BLE001
+            return ""
+
     def _handle_frame(self) -> None:
         """待机界面位图 (48000 bytes, GxEPD2 native 格式)."""
         try:
@@ -277,6 +289,9 @@ class Handler(BaseHTTPRequestHandler):
                 weather=sc["weather"],
                 indoor=sc["indoor"],
                 todo=sc["todo"],
+                version=self._firmware_version(),
+                rssi=_last_telemetry.get("rssi"),
+                battery=_last_telemetry.get("batt"),
             )
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
@@ -309,8 +324,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _handle_telemetry(self) -> None:
-        """接收终端 SHT4x 温湿度上报: POST JSON {temp, hum}."""
+        """接收终端 SHT4x 温湿度 + WiFi 信号 + 电池遥测: POST JSON {temp, hum, rssi?, batt?}?fw=<版本>."""
         global _last_telemetry
+        import urllib.parse as _up
+        q = _up.parse_qs(_up.urlparse(self.path).query)
+        fw = (q.get("fw") or [None])[0]
         try:
             length = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(length) if length else b""
@@ -319,7 +337,15 @@ class Handler(BaseHTTPRequestHandler):
             hum = float(data.get("hum"))
             if not (-20 <= temp <= 60) or not (0 <= hum <= 100):
                 raise ValueError("range")
-            _last_telemetry = {"temp": temp, "hum": hum}
+            # 可选字段: WiFi RSSI (dBm) 和电池百分比 — 顶栏 UI 用, 缺省保持旧值
+            rssi = data.get("rssi")
+            batt = data.get("batt")
+            if rssi is not None:
+                rssi = int(rssi)
+            if batt is not None:
+                batt = int(max(0, min(100, batt)))
+            _last_telemetry = {"temp": temp, "hum": hum,
+                               "rssi": rssi, "batt": batt, "fw": fw}
             self._send_json(200, {"status": "ok"})
         except Exception as exc:  # noqa: BLE001
             self._send_json(400, {"error": f"bad telemetry: {exc}"})
