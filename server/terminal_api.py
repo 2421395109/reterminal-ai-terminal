@@ -235,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_raw(data)
 
     def _handle_reading_frame(self) -> None:
-        """阅读模式位图 (48000 bytes). 从 reading.txt 分页. 响应头 X-Total-Pages 携带总页数."""
+        """阅读模式位图 (48000 bytes). v2 衬线排版. 从 reading.txt 分页. 响应头 X-Total-Pages 携带总页数."""
         import urllib.parse
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         try:
@@ -243,7 +243,8 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             page = 1
         try:
-            from render_reading import read_reading_file, render_reading_frame
+            from render_reading_v2 import render_reading_frame
+            from render_reading import read_reading_file
             pages = read_reading_file()
             page = min(page, len(pages))
             data = render_reading_frame(pages[page - 1], page, len(pages))
