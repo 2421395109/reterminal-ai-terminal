@@ -65,11 +65,55 @@ void AudioRecorder::_recordTask(void* param) {
     // Skip WAV header for now
     uint8_t* dataPtr = self->_buffer + 44;
 
+    // VAD state
+    const size_t windowBytes = VAD_WINDOW_MS * SAMPLE_RATE * 2 / 1000;  // 20ms * 16k * 2B
+    const size_t minBytes = VAD_MIN_MS * SAMPLE_RATE * 2 / 1000;        // 1s minimum
+    unsigned long lastVoiceMs = millis();
+
+    // Adaptive noise baseline: sample the first 300ms to estimate ambient RMS,
+    // then speech threshold = max(static floor, baseline * 1.5).
+    const size_t baseBytes = 300 * SAMPLE_RATE * 2 / 1000;
+    double baselineSqSum = 0;
+    size_t baselineSamples = 0;
+
     while (bytesRead < totalBytes) {
         size_t toRead = min((size_t)512, totalBytes - bytesRead);
         size_t actuallyRead = 0;
         i2s_read(I2S_NUM_0, dataPtr + bytesRead, toRead, &actuallyRead, portMAX_DELAY);
         bytesRead += actuallyRead;
+
+        // VAD: compute RMS over the latest window, detect end-of-speech silence
+        if (bytesRead >= windowBytes) {
+            const int16_t* window = (const int16_t*)(dataPtr + bytesRead - windowBytes);
+            size_t n = windowBytes / 2;
+            int64_t sumSq = 0;
+            for (size_t i = 0; i < n; i++) {
+                int32_t v = window[i];
+                sumSq += (int64_t)v * v;
+            }
+            double rms = sqrt((double)sumSq / n);
+
+            // Collect baseline during first 300ms (before speech typically starts)
+            if (bytesRead <= baseBytes) {
+                baselineSqSum += rms * rms;
+                baselineSamples++;
+                lastVoiceMs = millis();  // don't trigger silence during baseline
+                continue;
+            }
+            double baseline = baselineSamples ? sqrt(baselineSqSum / baselineSamples) : 0;
+            double thresh = baseline * 1.5;
+            if (thresh < VAD_RMS_THRESH) thresh = VAD_RMS_THRESH;
+
+            if (rms >= thresh) {
+                lastVoiceMs = millis();  // heard speech
+            } else if (bytesRead >= minBytes &&
+                       (millis() - lastVoiceMs) >= VAD_SILENCE_MS) {
+                // 1s minimum met AND 800ms of continuous silence -> done speaking
+                Serial.printf("[Rec] VAD end: %.2fs (baseline=%.0f thresh=%.0f)\n",
+                              bytesRead / (double)(SAMPLE_RATE * 2), baseline, thresh);
+                break;
+            }
+        }
     }
 
     self->_dataSize = bytesRead + 44;

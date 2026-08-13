@@ -122,20 +122,18 @@ void loop() {
     routeButton(btn);
 }
 
-// Mic self-test: record 3s, then report stats so we can verify audio is real
+// Mic self-test: record with VAD, then report stats so we can verify audio is real
 void runMicTest() {
-    Serial.println("[MicTest] starting 5s recording...");
+    Serial.println("[MicTest] starting recording (VAD, max 10s)...");
     if (recorder.isDone()) recorder.reset();
     if (recorder.isRecording()) { Serial.println("[MicTest] already recording, abort"); return; }
 
-    // Temporarily shorten record window by using a fixed 3s capture:
-    // (RECORD_SECONDS is 10s at compile time; for the test we just read 3s worth)
     beepSingle();
     recorder.startRecording();
 
-    // Wait for the 5s record window to finish (plus margin)
+    // Wait for record to finish (VAD early stop or 10s cap, plus margin)
     unsigned long t0 = millis();
-    while (!recorder.isDone() && millis() - t0 < 6000) {
+    while (!recorder.isDone() && millis() - t0 < 11000) {
         delay(50);
     }
 
@@ -201,7 +199,7 @@ void handleStandby(ButtonState btn) {
         beepSingle();  // "start listening" confirm
         if (recorder.isDone()) recorder.reset();
         if (!recorder.isRecording()) recorder.startRecording();
-        display.showDialog("小墨在听…", "请说话，最多 5 秒喵~");
+        display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 10 秒喵~");
         currentState = STATE_DIALOG_RECORDING;
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> READING (SELECT long)");
