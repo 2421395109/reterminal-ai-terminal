@@ -15,6 +15,8 @@
 import argparse
 import base64
 import cgi
+import datetime
+import glob
 import io
 import json
 import os
@@ -61,7 +63,28 @@ def load_env() -> None:
 # ---------------------------------------------------------------- state ----
 # 最近一次对话 (POST /api/terminal/audio 时更新, dialog-frame 渲染用)
 _last_dialog: dict = {"user": "今天广州天气怎么样？",
-                      "reply": "主人稍等喵~ 让我看看广州今天的天气数据喵！"}
+                       "reply": "主人稍等喵~ 让我看看广州今天的天气数据喵！"}
+
+
+def _save_raw_recording(audio_bytes: bytes) -> str | None:
+    """保存终端上传的原始 WAV 录音, 供人工回听验证麦克风质量. 只留最近 50 个."""
+    try:
+        rec_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recordings")
+        os.makedirs(rec_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = os.path.join(rec_dir, f"rec_{ts}.wav")
+        with open(path, "wb") as f:
+            f.write(audio_bytes)
+        # 清理: 保留最近 50 个
+        files = sorted(glob.glob(os.path.join(rec_dir, "rec_*.wav")))
+        for old in files[:-50]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
+        return path
+    except Exception:  # noqa: BLE001 — 录音保存失败不应影响主链路
+        return None
 
 # 最近一次终端遥测 (POST /api/terminal/telemetry 时更新, 待机渲染用)
 _last_telemetry: dict = {"temp": None, "hum": None}
@@ -340,6 +363,9 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             transcript = stt(audio_bytes)
+
+            # 保存原始录音供人工回听/验证麦克风质量 (只留最近 50 个文件)
+            _save_raw_recording(audio_bytes)
             if not transcript:
                 # 没听清(环境音/静音/无人说话): 友好兜底, 不报错
                 reply = "嗯…主人刚才说的我没听清喵~ 可以再靠近一点说一次吗？(=^･ω･^=)"

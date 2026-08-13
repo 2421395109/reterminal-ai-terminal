@@ -97,11 +97,15 @@ void AudioRecorder::_recordTask(void* param) {
     const size_t minBytes = VAD_MIN_MS * SAMPLE_RATE * 2 / 1000;        // 1s minimum
     unsigned long lastVoiceMs = millis();
 
-    // Adaptive noise baseline: sample the first 300ms to estimate ambient RMS,
-    // then speech threshold = max(static floor, baseline * 1.5).
-    const size_t baseBytes = 300 * SAMPLE_RATE * 2 / 1000;
-    double baselineSqSum = 0;
-    size_t baselineSamples = 0;
+    // Adaptive noise baseline: take the MINIMUM rms over the first 600ms window.
+    // ⚠️ 蜂鸣器与板载麦邻近, 提示音余音可持续 ~500ms (rms 2万+ 衰减到 1300);
+    //    用"平均值"会把它采进基线 → 阈值虚高 → 说话被当静音 → VAD 1s 就提前结束。
+    //    用"最小值"则只要窗口内有安静瞬间就采到真实底噪 (~1150), 免疫余音/瞬时噪声。
+    const size_t baseBytes = 600 * SAMPLE_RATE * 2 / 1000;
+    const size_t maxSilenceBytes = VAD_MAX_MS * SAMPLE_RATE * 2 / 1000;  // 无语音兜底时长
+    double baseMin = 1e9;
+    double baseRms = 0;   // 最终基线 (VAD 阈值 + 增益系数都用它)
+    bool heardVoice = false;  // 是否检测到过语音 — 没检测到就按 maxSilence 兜底, 绝不 3s 截断
 
     while (bytesRead < totalBytes) {
         size_t toRead = min((size_t)512, totalBytes - bytesRead);
@@ -110,41 +114,94 @@ void AudioRecorder::_recordTask(void* param) {
         if (err != ESP_OK || actuallyRead == 0) break;  // timeout/error guard
         bytesRead += actuallyRead;
 
-        // VAD: compute RMS over the latest window, detect end-of-speech silence
+        // VAD: compute AC RMS over the latest window (subtract DC offset!).
+        // ⚠️ 本板 PDM 位流 ones≈51.9% 不对称 → 解码输出巨大 DC 偏置 (~1290 原始 / ~3980 增益后),
+        //    占 RMS 99%: 直流人耳听不见、STT 可忽略, 但把 RMS 虚高 10 倍 → 语音特征被淹没,
+        //    VAD 阈值怎么调都卡不准 (说话 1235 vs "底噪"1252 只有 0.4dB, 实为 DC vs DC+语音)。
+        //    真实声学底噪 AC rms 仅 ~485(增益后), 说话段 500-1000+ → 减去 DC 后 SNR 恢复 ~15dB。
         if (bytesRead >= windowBytes) {
             const int16_t* window = (const int16_t*)(dataPtr + bytesRead - windowBytes);
             size_t n = windowBytes / 2;
+            int64_t sum = 0;
+            for (size_t i = 0; i < n; i++) sum += window[i];
+            double mean = (double)sum / n;          // 窗口 DC 偏置
             int64_t sumSq = 0;
             for (size_t i = 0; i < n; i++) {
-                int32_t v = window[i];
-                sumSq += (int64_t)v * v;
+                double d = (double)window[i] - mean; // 去 DC
+                sumSq += (int64_t)(d * d);
             }
-            double rms = sqrt((double)sumSq / n);
+            double rms = sqrt((double)sumSq / n);   // AC RMS (真实声学能量)
 
-            // Collect baseline during first 300ms (before speech typically starts)
+            // Track min-rms baseline during first 600ms (immune to buzzer tail / transient noise)
             if (bytesRead <= baseBytes) {
-                baselineSqSum += rms * rms;
-                baselineSamples++;
+                if (rms < baseMin) baseMin = rms;
                 lastVoiceMs = millis();  // don't trigger silence during baseline
                 continue;
             }
-            double baseline = baselineSamples ? sqrt(baselineSqSum / baselineSamples) : 0;
-            double thresh = baseline * 1.5;
-            if (thresh < VAD_RMS_THRESH) thresh = VAD_RMS_THRESH;
+            baseRms = (baseMin < 1e8) ? baseMin : 0;
+            // ⚠️ 自适应基线不可全信: 蜂鸣余音/说话声会污染 min (实测污染后 ~2000+), 
+            // 导致阈值虚高 → 说话被当静音 → 3s 保护一到就截断, 但文件里声音其实清晰。
+            // 修复: 以绝对阈值 VAD_RMS_THRESH(1300) 为主导; 仅当基线干净(<1200)时才微调。
+            double thresh = VAD_RMS_THRESH;
+            if (baseRms > 0 && baseRms < 1200) {
+                double adaptive = baseRms * 1.15;
+                if (adaptive > thresh) thresh = adaptive;
+            }
 
             if (rms >= thresh) {
+                heardVoice = true;
                 lastVoiceMs = millis();  // heard speech
-            } else if (bytesRead >= minBytes &&
+            } else if (heardVoice && bytesRead >= minBytes &&
                        (millis() - lastVoiceMs) >= VAD_SILENCE_MS) {
-                // 1s minimum met AND 800ms of continuous silence -> done speaking
-                Serial.printf("[Rec] VAD end: %.2fs (baseline=%.0f thresh=%.0f)\n",
-                              bytesRead / (double)(SAMPLE_RATE * 2), baseline, thresh);
+                // 说过话: 说完停顿 2s -> 结束
+                Serial.printf("[Rec] VAD end: %ums (baseline=%d thresh=%d)\n",
+                              (unsigned)(bytesRead * 1000 / (SAMPLE_RATE * 2)),
+                              (int)baseRms, (int)thresh);
+                break;
+            } else if (!heardVoice && bytesRead >= maxSilenceBytes) {
+                // 全程没检测到语音 (麦 SNR 太低 VAD 可能一直判静音): 录满兜底时长结束, 不 3s 截断
+                Serial.printf("[Rec] no-voice max: %ums (baseline=%d thresh=%d)\n",
+                              (unsigned)(bytesRead * 1000 / (SAMPLE_RATE * 2)),
+                              (int)baseRms, (int)thresh);
                 break;
             }
         }
     }
 
     self->_dataSize = bytesRead + 44;
+
+    // 软件增益放大 (v3): 先去除 DC 偏置, 再按 AC 底噪自适应放大。
+    // ⚠️ 本板 PDM ones≈51.9% → 解码带 ~1290 直流偏置 (占原始 RMS 99%): 
+    //    直流人耳听不见、STT 可忽略, 但会占满幅值/让 RMS 虚高。必须先减掉再放大,
+    //    否则放大后 DC 也放大, 动态范围被 DC 吃掉。输出为纯 AC 信号 (无 DC)。
+    if (self->_dataSize > 44) {
+        size_t nSamples = (self->_dataSize - 44) / 2;
+        int16_t* pcm = (int16_t*)(self->_buffer + 44);
+
+        // 1) DC 偏置估计 = 整段样本均值 (语音 AC 对称, 均值即 DC)
+        int64_t sumAll = 0;
+        for (size_t i = 0; i < nSamples; i++) sumAll += pcm[i];
+        double dc = (double)sumAll / nSamples;
+
+        // 2) 增益系数: base = AC 底噪基线 (去 DC 后 ~15-70), 说话 AC ~160-320(增益前)
+        double base = baseRms;
+        const double TARGET_RMS = 4000.0;   // AC 目标 (说话 AC 抬到 ~2000-4000)
+        const float MAX_GAIN = 12.0f;
+        float gain = 1.0f;
+        if (base > 0 && base < 2000) {
+            gain = TARGET_RMS / base;
+            if (gain > MAX_GAIN) gain = MAX_GAIN;
+        }
+        for (size_t i = 0; i < nSamples; i++) {
+            double v = ((double)pcm[i] - dc) * gain;   // 去 DC + 放大 (1x 时仅去 DC)
+            if (v > 32767) v = 32767;
+            else if (v < -32768) v = -32768;
+            pcm[i] = (int16_t)v;
+        }
+        Serial.printf("[Rec] gain applied: %d.%dx (dc=%.0f baseline=%d)\n",
+                      (int)gain, (int)(gain * 10) % 10, dc, (int)base);
+    }
+
     self->_writeWavHeader();
     self->_done = true;
     self->_recording = false;
@@ -160,7 +217,7 @@ bool AudioRecorder::startRecording() {
     _dataSize = 0;
 
     xTaskCreatePinnedToCore(
-        _recordTask, "rec", 8192, this, 1, &_taskHandle, 1
+        _recordTask, "rec", 16384, this, 1, &_taskHandle, 1
     );
 
     return true;

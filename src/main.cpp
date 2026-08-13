@@ -169,6 +169,7 @@ void runMicTest() {
     if (recorder.isRecording()) { Serial.println("[MicTest] already recording, abort"); return; }
 
     beepSingle();
+    delay(300);  // 蜂鸣余音衰减, 避免污染 VAD 基线(蜂鸣与麦邻近)
     recorder.startRecording();
 
     // Wait for record to finish (VAD early stop or 10s cap, plus margin)
@@ -227,6 +228,7 @@ void dumpRecording() {
     }
     if (recorder.isDone()) recorder.reset();
     beepSingle();
+    delay(300);  // 蜂鸣余音衰减, 避免污染 VAD 基线(蜂鸣与麦邻近)
     recorder.startRecording();
     unsigned long t0 = millis();
     while (!recorder.isDone() && millis() - t0 < 3000) delay(20);
@@ -271,12 +273,18 @@ void startDialogRecording(bool playTone) {
     }
 
     if (recorder.isDone()) recorder.reset();
+    if (playTone) {
+        beepSingle();
+        delay(300);  // ⚠️ 等蜂鸣余音衰减再启动录音 — 蜂鸣与麦邻近(rms 2万+), 否则污染 VAD 300ms 基线 → 说话被当静音提前结束
+    } else {
+        // 唤醒路径: 蜂鸣已在 ESP_SR 回调里响过, 同样等余音衰减
+        delay(300);
+    }
     if (!recorder.isRecording() && !recorder.startRecording()) {
         Serial.println("[Dialog] recorder start failed");
         return;
     }
 
-    if (playTone) beepSingle();
     display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 10 秒喵~");
     currentState = STATE_DIALOG_RECORDING;
 }

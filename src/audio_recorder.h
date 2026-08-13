@@ -14,10 +14,14 @@
 #define WAV_BUFFER_SIZE (SAMPLE_RATE * RECORD_SECONDS * 2)  // 16-bit mono = 320KB
 
 // VAD (voice activity detection) 参数
-#define VAD_MIN_MS      1000        // 最短保护: 至少录 1s, 防止刚开口被静音误杀
-#define VAD_SILENCE_MS  800         // 连续静音 800ms 判定"说完了", 提前结束
+#define VAD_MIN_MS      3000        // 最短保护: 开始录音后 3s 内绝不停止 (用户要求, 防"话没说完被截断")
+#define VAD_SILENCE_MS  2000        // 连续静音 2s 才判定"说完了" (用户要求, 容忍句中停顿)
+#define VAD_MAX_MS      8000        // 全程没检测到语音时的兜底时长 (麦 SNR 太低 VAD 可能误判静音, 不能 3s 就断)
 #define VAD_WINDOW_MS   20          // 每 20ms 计算一次 RMS 能量
-#define VAD_RMS_THRESH  300         // RMS 低于此值视为静音 (实测环境音 rms~1200)
+// ⚠️ VAD 用 AC RMS (窗口内减 DC 偏置后): 本板 PDM ones≈51.9% 产生巨大 DC, 占原始 RMS 99%,
+//    直流无听感但淹没语音特征。去 DC 后: 安静 AC rms~15-70, 说话 AC rms 150-1000+ → SNR 恢复。
+//    阈值 40: 安静(<70) 与说话(>150) 明显分离; 配合 heardVoice 标志 + 8s 无语音兜底。
+#define VAD_RMS_THRESH  40          // AC RMS 阈值 (去 DC 后)
 
 class AudioRecorder {
 public:
