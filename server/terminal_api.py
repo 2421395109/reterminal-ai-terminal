@@ -186,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/healthz"):
             self._send_json(200, {"status": "ok"})
+        elif self.path.startswith("/api/terminal/dialog-frame"):
+            self._handle_dialog_frame()
         elif self.path.startswith("/api/terminal/frame"):
             self._handle_frame()
         elif self.path.startswith("/api/terminal/display"):
@@ -206,6 +208,19 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
             return
+        self._send_raw(data)
+
+    def _handle_dialog_frame(self) -> None:
+        """对话界面位图 (48000 bytes). 演示阶段: 服务器端固定演示对话内容."""
+        try:
+            from render_dialog import render_dialog_frame
+            data = render_dialog_frame()
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"render failed: {exc}"})
+            return
+        self._send_raw(data)
+
+    def _send_raw(self, data: bytes) -> None:
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(data)))

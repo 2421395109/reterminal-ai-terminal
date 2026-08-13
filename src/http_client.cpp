@@ -90,6 +90,48 @@ bool HermesClient::getFrame(uint8_t* buffer, size_t* len) {
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
+// Download rendered dialog frame (48000 bytes, server-side demo content)
+bool HermesClient::getDialogFrame(uint8_t* buffer, size_t* len) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/dialog-frame";
+
+    http.begin(wifiClient, url);
+    http.setTimeout(15000);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        Serial.printf("[HTTP] dialog-frame -> %d\n", code);
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        http.end();
+        return false;
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+    Serial.printf("[HTTP] Dialog frame: %d bytes\n", (int)totalRead);
+    return totalRead == (size_t)contentLength && totalRead > 0;
+}
+
 String HermesClient::getReadingPage(int page) {
     if (!WiFi.isConnected()) return "";
 

@@ -31,32 +31,26 @@ const unsigned long STANDBY_REFRESH_MS = 300000;  // 5 min
 const unsigned long DIALOG_TIMEOUT_MS = 30000;     // 30s
 
 // Reading state
-int currentPage = 0;
-int totalPages = 0;
+int currentPage = 1;
+int totalPages = 1;
 
 // Forward declarations
-void handleStandby(ButtonEvent evt);
-void handleDialogRecording(ButtonEvent evt);
-void handleDialogWaiting(ButtonEvent evt);
-void handleReading(ButtonEvent evt);
+void handleStandby(ButtonState btn);
+void handleDialogRecording(ButtonState btn);
+void handleDialogWaiting(ButtonState btn);
+void handleReading(ButtonState btn);
 void refreshStandby();
+void enterReading();
+void gotoReadingPage(int page);
+void routeButton(ButtonState btn);
 
-// Simple JSON string extractor (tolerates spaces after colon)
-String jsonStr(const String& json, const char* key) {
-    String search = String("\"") + key + "\"";
-    int start = json.indexOf(search);
-    if (start < 0) return "";
-    start += search.length();
-    // Skip whitespace and colon
-    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
-    if (start >= (int)json.length() || json[start] != ':') return "";
-    start++;
-    while (start < (int)json.length() && (json[start] == ' ' || json[start] == '\t')) start++;
-    if (start >= (int)json.length() || json[start] != '"') return "";
-    start++;
-    int end = json.indexOf("\"", start);
-    if (end < 0) return "";
-    return json.substring(start, end);
+// Frame buffer (PSRAM)
+static uint8_t* frameBuf = nullptr;
+static uint8_t* ensureFrameBuf() {
+    if (frameBuf == nullptr) {
+        frameBuf = (uint8_t*)ps_malloc(48000);
+    }
+    return frameBuf;
 }
 
 void setup() {
@@ -68,138 +62,151 @@ void setup() {
                   ESP.getFlashChipSize() / (1024 * 1024),
                   ESP.getPsramSize() / (1024 * 1024));
 
-    // Init modules
     wifi.begin();
     http.begin(HERMES_SERVER);
     display.begin();
     button.begin();
     // Audio modules init later (need confirmed I2S pins)
 
-    // Show initial standby
     if (wifi.isConnected()) {
-        refreshStandby();   // Fetch real content immediately
+        refreshStandby();
     } else {
         display.showStandby("--:--", "", "Connecting...", "");
     }
 }
 
 void loop() {
-    // Serial command: 'D' = dump framebuffer (remote preview)
+    // Serial commands for remote testing:
+    //   D=dump screen, S=SELECT short, T=SELECT long, R=RIGHT short, B=LEFT short
     if (Serial.available()) {
         char c = Serial.read();
-        if (c == 'D') {
-            Serial.println("[Cmd] Dumping framebuffer...");
-            display.dumpFramebuffer();
+        ButtonState fake = {KEY_NONE, BTN_NONE};
+        switch (c) {
+            case 'D': display.dumpFramebuffer(); break;
+            case 'S': fake = {KEY_SELECT, BTN_SHORT_PRESS}; break;
+            case 'T': fake = {KEY_SELECT, BTN_LONG_PRESS}; break;
+            case 'R': fake = {KEY_RIGHT, BTN_SHORT_PRESS}; break;
+            case 'B': fake = {KEY_LEFT, BTN_SHORT_PRESS}; break;
+        }
+        if (fake.event != BTN_NONE) {
+            Serial.printf("[Cmd] key=%d event=%d\n", fake.key, fake.event);
+            routeButton(fake);
         }
     }
 
     button.update();
-    ButtonEvent evt = button.getEvent();
+    ButtonState btn = button.getState();
+    if (btn.event != BTN_NONE) {
+        routeButton(btn);
+    }
+}
 
+void routeButton(ButtonState btn) {
     switch (currentState) {
-        case STATE_STANDBY:
-            handleStandby(evt);
-            break;
-        case STATE_DIALOG_RECORDING:
-            handleDialogRecording(evt);
-            break;
-        case STATE_DIALOG_WAITING:
-            handleDialogWaiting(evt);
-            break;
-        case STATE_READING:
-            handleReading(evt);
-            break;
+        case STATE_STANDBY: handleStandby(btn); break;
+        case STATE_DIALOG_RECORDING: handleDialogRecording(btn); break;
+        case STATE_DIALOG_WAITING: handleDialogWaiting(btn); break;
+        case STATE_READING: handleReading(btn); break;
     }
 }
 
 void refreshStandby() {
     if (!wifi.isConnected()) return;
-    static uint8_t* frameBuf = nullptr;
-    if (frameBuf == nullptr) {
-        frameBuf = (uint8_t*)ps_malloc(48000);
-        if (!frameBuf) {
-            Serial.println("[Standby] PSRAM alloc failed");
-            return;
-        }
-    }
+    uint8_t* buf = ensureFrameBuf();
+    if (!buf) return;
     size_t frameLen = 48000;
-    if (http.getFrame(frameBuf, &frameLen) && frameLen == 48000) {
-        display.showFrame(frameBuf);
+    if (http.getFrame(buf, &frameLen) && frameLen == 48000) {
+        display.showFrame(buf);
         Serial.println("[Standby] Frame updated");
     } else {
-        Serial.println("[Standby] Frame fetch failed, fallback to local render");
         display.showStandby("--:--", "", "服务器不可达", "");
     }
 }
 
-void handleStandby(ButtonEvent evt) {
-    // Periodic refresh
+void handleStandby(ButtonState btn) {
     if (millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
         lastStandbyRefresh = millis();
         refreshStandby();
     }
 
-    // Button events
-    if (evt == BTN_SHORT_PRESS) {
-        Serial.println("[State] STANDBY -> DIALOG_RECORDING");
+    if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {
+        Serial.println("[State] STANDBY -> DIALOG (SELECT short)");
         currentState = STATE_DIALOG_RECORDING;
-    } else if (evt == BTN_LONG_PRESS) {
-        Serial.println("[State] STANDBY -> READING");
-        currentPage = 1;
-        if (wifi.isConnected()) {
-            String content = http.getReadingPage(currentPage);
-            if (content.length() > 0) {
-                display.showReading(content, currentPage, totalPages);
-            }
-        }
-        currentState = STATE_READING;
+    } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
+        Serial.println("[State] STANDBY -> READING (SELECT long)");
+        enterReading();
     }
 }
 
-void handleDialogRecording(ButtonEvent evt) {
+void enterReading() {
+    currentPage = 1;
+    totalPages = 1;
+    currentState = STATE_READING;
+    if (wifi.isConnected()) {
+        String content = http.getReadingPage(currentPage);
+        if (content.length() > 0) {
+            // 简易解析: page/total/content
+            String json = content;
+            // (占位: 服务端阅读暂时用本地 showReading 渲染)
+            display.showReading(content, currentPage, totalPages);
+        }
+    }
+    // TODO: 阅读模式也走服务器渲染 frame
+}
+
+void gotoReadingPage(int page) {
+    if (!wifi.isConnected()) return;
+    currentPage = page;
+    String content = http.getReadingPage(currentPage);
+    if (content.length() > 0) {
+        display.showReading(content, currentPage, totalPages);
+    }
+}
+
+void handleDialogRecording(ButtonState btn) {
     // TODO: When recording is done, upload and get response
     currentState = STATE_DIALOG_WAITING;
     dialogSilenceStart = millis();
 
     if (wifi.isConnected()) {
+        uint8_t* buf = ensureFrameBuf();
+        if (buf) {
+            size_t frameLen = 48000;
+            if (http.getDialogFrame(buf, &frameLen) && frameLen == 48000) {
+                display.showFrame(buf);
+                return;
+            }
+        }
         display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
     }
 }
 
-void handleDialogWaiting(ButtonEvent evt) {
-    // Timeout back to standby
+void handleDialogWaiting(ButtonState btn) {
     if (millis() - dialogSilenceStart > DIALOG_TIMEOUT_MS) {
         Serial.println("[State] DIALOG -> STANDBY (timeout)");
-        display.showStandby("--:--", "", "待机中...", "");
-        currentState = STATE_STANDBY;
-    }
-
-    // Short press for next dialog turn
-    if (evt == BTN_SHORT_PRESS) {
-        currentState = STATE_DIALOG_RECORDING;
-    }
-}
-
-void handleReading(ButtonEvent evt) {
-    if (evt == BTN_LONG_PRESS) {
-        Serial.println("[State] READING -> STANDBY");
-        display.showStandby("--:--", "", "待机中...", "");
+        refreshStandby();
         currentState = STATE_STANDBY;
         return;
     }
 
-    // Left/Right button for page flip
-    if (evt == BTN_SHORT_PRESS) {
-        if (currentPage < totalPages) {
-            currentPage++;
-        } else {
-            currentPage = 1;
-        }
-        if (wifi.isConnected()) {
-            String content = http.getReadingPage(currentPage);
-            if (content.length() > 0) {
-                display.showReading(content, currentPage, totalPages);
-            }
-        }
+    if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {
+        Serial.println("[State] DIALOG -> RECORDING (next turn)");
+        currentState = STATE_DIALOG_RECORDING;
+    } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
+        Serial.println("[State] DIALOG -> STANDBY (exit)");
+        refreshStandby();
+        currentState = STATE_STANDBY;
+    }
+}
+
+void handleReading(ButtonState btn) {
+    if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
+        Serial.println("[State] READING -> STANDBY");
+        refreshStandby();
+        currentState = STATE_STANDBY;
+    } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_RIGHT) {
+        if (currentPage < totalPages) gotoReadingPage(currentPage + 1);
+    } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_LEFT) {
+        if (currentPage > 1) gotoReadingPage(currentPage - 1);
     }
 }

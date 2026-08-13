@@ -2,7 +2,8 @@
 
 const int Button::_pins[3] = {PIN_BTN_SELECT, PIN_BTN_RIGHT, PIN_BTN_LEFT};
 
-Button::Button() : _pendingEvent(BTN_NONE), _pendingPin(-1) {
+Button::Button() {
+    _pending = {KEY_NONE, BTN_NONE};
     for (int i = 0; i < 3; i++) {
         _pressStart[i] = 0;
         _wasPressed[i] = false;
@@ -14,37 +15,30 @@ void Button::begin() {
     for (int i = 0; i < 3; i++) {
         pinMode(_pins[i], INPUT_PULLUP);
     }
-    Serial.println("[Button] Initialized");
+    Serial.println("[Button] Initialized (SELECT/RIGHT/LEFT)");
 }
 
 void Button::update() {
-    _pendingEvent = BTN_NONE;
-    _pendingPin = -1;
+    _pending = {KEY_NONE, BTN_NONE};
 
     for (int i = 0; i < 3; i++) {
         bool pressed = (digitalRead(_pins[i]) == LOW);
 
         if (pressed && !_wasPressed[i]) {
-            // Press started
             _pressStart[i] = millis();
             _longTriggered[i] = false;
         }
 
         if (pressed && _wasPressed[i] && !_longTriggered[i]) {
-            // Check for long press
             if (millis() - _pressStart[i] > 2000) {
                 _longTriggered[i] = true;
-                _pendingEvent = BTN_LONG_PRESS;
-                _pendingPin = _pins[i];
+                _pending = {(ButtonKey)i, BTN_LONG_PRESS};
             }
         }
 
         if (!pressed && _wasPressed[i]) {
-            // Released
             if (!_longTriggered[i] && millis() - _pressStart[i] > 50) {
-                // Short press (debounced)
-                _pendingEvent = BTN_SHORT_PRESS;
-                _pendingPin = _pins[i];
+                _pending = {(ButtonKey)i, BTN_SHORT_PRESS};
             }
         }
 
@@ -52,8 +46,8 @@ void Button::update() {
     }
 }
 
-ButtonEvent Button::getEvent() {
-    return _pendingEvent;
+ButtonState Button::getState() {
+    return _pending;
 }
 
 bool Button::isAnyPressed() {
