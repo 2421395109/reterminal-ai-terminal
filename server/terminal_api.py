@@ -63,6 +63,9 @@ def load_env() -> None:
 _last_dialog: dict = {"user": "今天广州天气怎么样？",
                       "reply": "主人稍等喵~ 让我看看广州今天的天气数据喵！"}
 
+# 最近一次终端遥测 (POST /api/terminal/telemetry 时更新, 待机渲染用)
+_last_telemetry: dict = {"temp": None, "hum": None}
+
 # ---------------------------------------------------------------- helpers ----
 def stt(audio_bytes: bytes) -> str:
     """MiMo STT: multipart file upload → transcript."""
@@ -150,14 +153,18 @@ def read_reading_file() -> list[str]:
 
 
 def standby_content() -> dict:
-    """待机页内容: 时间 + 简单天气 + 待办(占位)."""
+    """待机页内容: 时间 + 简单天气 + 室内温湿度 + 待办(占位)."""
     now = time.strftime("%H:%M")
     date = time.strftime("%m月%d日 %A")
+    indoor = ""
+    if _last_telemetry.get("temp") is not None:
+        indoor = f"室内 {_last_telemetry['temp']:.1f}°C / {_last_telemetry['hum']:.0f}%"
     return {
         "mode": "standby",
         "time": now,
         "date": date,
         "weather": "广州 晴 32°C",
+        "indoor": indoor,
         "todo": "待办: 无",
     }
 
@@ -210,8 +217,15 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_frame(self) -> None:
         """待机界面位图 (48000 bytes, GxEPD2 native 格式)."""
         try:
-            from render import render_standby_frame
-            data = render_standby_frame()
+            from render_standby_v2 import render_standby_frame
+            sc = standby_content()
+            data = render_standby_frame(
+                time_str=sc["time"],
+                date_str=sc["date"],
+                weather=sc["weather"],
+                indoor=sc["indoor"],
+                todo=sc["todo"],
+            )
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
             return
@@ -240,6 +254,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Total-Pages", str(len(pages)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _handle_telemetry(self) -> None:
+        """接收终端 SHT4x 温湿度上报: POST JSON {temp, hum}."""
+        global _last_telemetry
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length) if length else b""
+            data = json.loads(raw.decode("utf-8"))
+            temp = float(data.get("temp"))
+            hum = float(data.get("hum"))
+            if not (-20 <= temp <= 60) or not (0 <= hum <= 100):
+                raise ValueError("range")
+            _last_telemetry = {"temp": temp, "hum": hum}
+            self._send_json(200, {"status": "ok"})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(400, {"error": f"bad telemetry: {exc}"})
 
     def _handle_dialog_frame(self) -> None:
         """对话界面位图 (48000 bytes). 渲染最近一次 POST /audio 的真实对话."""
@@ -277,6 +307,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- POST ----------------------------------------------------------
     def do_POST(self):  # noqa: N802
+        if self.path.startswith("/api/terminal/telemetry"):
+            self._handle_telemetry()
+            return
         if not self.path.startswith("/api/terminal/audio"):
             self._send_json(404, {"error": "not found"})
             return

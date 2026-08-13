@@ -66,6 +66,27 @@ bool HermesClient::postAudio(const uint8_t* data, size_t len, String& reply, Str
     return reply.length() > 0;
 }
 
+// POST SHT4x telemetry (temp/hum) to server for standby rendering
+bool HermesClient::postTelemetry(float tempC, float humRH) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/telemetry";
+
+    String body = "{\"temp\":" + String(tempC, 1) + ",\"hum\":" + String(humRH, 0) + "}";
+
+    http.begin(wifiClient, url);
+    http.setTimeout(5000);
+    http.addHeader("Content-Type", "application/json");
+
+    int code = http.POST(body);
+    http.end();
+
+    Serial.printf("[HTTP] POST telemetry -> %d\n", code);
+    return code == HTTP_CODE_OK;
+}
+
 String HermesClient::getDisplayContent() {
     if (!WiFi.isConnected()) return "";
 

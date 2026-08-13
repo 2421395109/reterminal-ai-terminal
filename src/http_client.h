@@ -8,6 +8,7 @@ public:
     bool begin(const char* serverUrl);
     bool postAudio(const uint8_t* data, size_t len, String& reply, String& ttsUrl);
     bool getTTSData(const char* url, uint8_t* buffer, size_t* len);
+    bool postTelemetry(float tempC, float humRH);
     String getDisplayContent();
     bool getFrame(uint8_t* buffer, size_t* len);
     bool getDialogFrame(uint8_t* buffer, size_t* len);

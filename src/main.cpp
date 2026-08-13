@@ -5,6 +5,7 @@
 #include "button.h"
 #include "audio_recorder.h"
 #include "audio_player.h"
+#include "sensor.h"
 #include "secrets.h"
 
 // Global objects
@@ -14,6 +15,7 @@ Display display;
 Button button;
 AudioRecorder recorder;
 AudioPlayer player;
+SHT4xSensor sensor;
 
 // State machine
 enum State {
@@ -86,6 +88,8 @@ void setup() {
     // Audio: onboard PDM mic (PWR=38, CLK=42, DATA=41) + I2S DAC speaker (8-pin exp, TODO)
     recorder.begin();
     // player.begin();  // speaker pins still placeholder (15/16/17), enable after wiring
+    // SHT4x temp/humidity sensor (I2C SDA=19 SCL=20)
+    sensor.begin();
 
     if (wifi.isConnected()) {
         refreshStandby();
@@ -177,6 +181,15 @@ void routeButton(ButtonState btn) {
 
 void refreshStandby() {
     if (!wifi.isConnected()) return;
+
+    // 读 SHT4x 温湿度并上报服务器 (待机帧渲染用)
+    if (sensor.isPresent()) {
+        float t = 0, h = 0;
+        if (sensor.read(t, h)) {
+            http.postTelemetry(t, h);
+        }
+    }
+
     uint8_t* buf = ensureFrameBuf();
     if (!buf) return;
     size_t frameLen = 48000;
