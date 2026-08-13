@@ -40,6 +40,7 @@ const unsigned long DIALOG_TIMEOUT_MS = 30000;     // 30s
 // Reading state
 int currentPage = 1;
 int totalPages = 1;
+bool readingPortrait = false;   // 阅读模式方向: false=横屏, true=竖屏 (RIGHT 长按切换)
 
 // Forward declarations
 void handleStandby(ButtonState btn);
@@ -415,7 +416,7 @@ void gotoReadingPage(int page) {
     uint8_t* buf = ensureFrameBuf();
     if (!buf) return;
     size_t frameLen = 48000;
-    if (http.getReadingFrame(buf, &frameLen, page) && frameLen == 48000) {
+    if (http.getReadingFrame(buf, &frameLen, page, readingPortrait) && frameLen == 48000) {
         display.showFrame(buf);
         currentPage = page;
         totalPages = http.getLastTotalPages();
@@ -494,5 +495,13 @@ void handleReading(ButtonState btn) {
         if (currentPage < totalPages) gotoReadingPage(currentPage + 1);
     } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_LEFT) {
         if (currentPage > 1) gotoReadingPage(currentPage - 1);
+    } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_RIGHT) {
+        // 横竖屏切换: 服务端按新方向重新分页, 回到第 1 页
+        readingPortrait = !readingPortrait;
+        Serial.printf("[Reading] orientation -> %s\n",
+                      readingPortrait ? "portrait" : "landscape");
+        currentPage = 1;
+        totalPages = 1;
+        gotoReadingPage(1);
     }
 }

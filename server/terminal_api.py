@@ -212,13 +212,13 @@ def tts(text: str) -> tuple[str, str]:
     return wav_path, f"/tts/{session}.wav"
 
 
-def read_reading_file() -> list[str]:
-    """读取阅读 TXT, 按 PAGE_CHARS 字符分页."""
+def read_reading_file(chars_per_page: int = PAGE_CHARS) -> list[str]:
+    """读取阅读 TXT, 按 chars_per_page 字符分页 (横屏 576 / 竖屏 400)."""
     if not os.path.isfile(READING_FILE):
         return ["（暂无阅读内容，请将 TXT 放到 server/reading.txt）"]
     text = Path(READING_FILE).read_text(encoding="utf-8")
     text = re.sub(r"\r\n", "\n", text)
-    pages = [text[i:i + PAGE_CHARS] for i in range(0, len(text), PAGE_CHARS)] or [""]
+    pages = [text[i:i + chars_per_page] for i in range(0, len(text), chars_per_page)] or [""]
     return pages
 
 
@@ -348,19 +348,23 @@ class Handler(BaseHTTPRequestHandler):
         self._send_raw(data)
 
     def _handle_reading_frame(self) -> None:
-        """阅读模式位图 (48000 bytes). v2 衬线排版. 从 reading.txt 分页. 响应头 X-Total-Pages 携带总页数."""
+        """阅读模式位图 (48000 bytes). v3 黑体排版, 支持横竖屏. 响应头 X-Total-Pages 携带总页数."""
         import urllib.parse
         q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         try:
             page = max(1, int(q.get("page", ["1"])[0]))
         except ValueError:
             page = 1
+        orientation = q.get("orientation", ["landscape"])[0]
+        if orientation not in ("landscape", "portrait"):
+            orientation = "landscape"
+        chars_per_page = 400 if orientation == "portrait" else PAGE_CHARS  # 竖屏每页约 20字×20行
         try:
-            from render_reading_v2 import render_reading_frame
-            from render_reading import read_reading_file
-            pages = read_reading_file()
+            from render_reading_v2 import render_reading_frame, CHARS_PER_PAGE
+            pages = read_reading_file(chars_per_page=chars_per_page)
             page = min(page, len(pages))
-            data = render_reading_frame(pages[page - 1], page, len(pages))
+            data = render_reading_frame(pages[page - 1], page, len(pages),
+                                        orientation=orientation)
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
             return

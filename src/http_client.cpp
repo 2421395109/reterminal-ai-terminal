@@ -193,13 +193,14 @@ bool HermesClient::getDialogFrame(uint8_t* buffer, size_t* len) {
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
-// Download rendered reading frame (48000 bytes)
-bool HermesClient::getReadingFrame(uint8_t* buffer, size_t* len, int page) {
+// Download rendered reading frame (48000 bytes); portrait=true 请求竖屏版
+bool HermesClient::getReadingFrame(uint8_t* buffer, size_t* len, int page, bool portrait) {
     if (!WiFi.isConnected()) return false;
 
     WiFiClient wifiClient;
     HTTPClient http;
-    String url = _serverUrl + "/api/terminal/reading-frame?page=" + String(page);
+    String url = _serverUrl + "/api/terminal/reading-frame?page=" + String(page)
+               + "&orientation=" + (portrait ? "portrait" : "landscape");
 
     http.begin(wifiClient, url);
     http.setTimeout(15000);
