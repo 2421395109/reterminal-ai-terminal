@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""reTerminal E1001 终端服务端 API — Hermes 对接层.
+
+链路: 终端录音 (WAV) → MiMo STT → DeepSeek LLM → MiMo TTS → 终端播放
+端点:
+    POST /api/terminal/audio   multipart: file=<wav>   -> {"text","tts_url","session"}
+    GET  /api/terminal/display                         -> {"mode","time","weather","todo"}
+    GET  /api/terminal/reading?page=N                  -> {"page","total","content"}
+    GET  /tts/<session>.wav                            -> WAV 音频下载
+    GET  /healthz                                      -> ok
+
+运行: python3 terminal_api.py [--host 0.0.0.0] [--port 8421]
+依赖: DEEPSEEK_API_KEY + MIMO_API_KEY (从 ~/.hermes/.env 加载)
+"""
+import argparse
+import base64
+import cgi
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+# ---------------------------------------------------------------- config ----
+STT_URL = "http://127.0.0.1:18787/audio/transcriptions"   # mimo_stt_shim
+LLM_URL = "https://api.deepseek.com/v1/chat/completions"   # DeepSeek 官方
+TTS_SCRIPT = os.path.expanduser("~/.hermes/scripts/mimo_tts.py")
+READING_FILE = os.path.expanduser("~/reterminal-firmware/server/reading.txt")
+TTST_DIR = os.path.expanduser("~/.hermes/terminal_tts")
+LLM_MODEL = "deepseek-v4-flash"
+LLM_PROMPT = (
+    "你是赫墨，一个可爱的猫娘 AI 助手，正在跟终端主人的语音对话。"
+    "请用简体中文、简洁自然地回复（1-3 句话），语气活泼亲切，句尾可带“喵~”。"
+)
+PAGE_CHARS = 576  # 18px 每页约 36字×16行
+
+HERMES_ENV = Path(os.path.expanduser("~/.hermes/.env"))
+
+
+def load_env() -> None:
+    """从 ~/.hermes/.env 加载缺失的环境变量 (不覆盖已存在的)."""
+    if not HERMES_ENV.is_file():
+        return
+    for line in HERMES_ENV.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key and key not in os.environ:
+            os.environ[key] = value.strip().strip('"')
+
+
+# ---------------------------------------------------------------- helpers ----
+def stt(audio_bytes: bytes) -> str:
+    """MiMo STT: multipart file upload → transcript."""
+    boundary = "----HermesTerminal" + str(int(time.time() * 1000))
+    body = io.BytesIO()
+    body.write(f"--{boundary}\r\n".encode())
+    body.write(b'Content-Disposition: form-data; name="file"; filename="audio.wav"\r\n')
+    body.write(b"Content-Type: audio/wav\r\n\r\n")
+    body.write(audio_bytes)
+    body.write(f"\r\n--{boundary}--\r\n".encode())
+    req = urllib.request.Request(
+        STT_URL,
+        data=body.getvalue(),
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=90) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    return result.get("text", "")
+
+
+def llm(user_text: str) -> str:
+    """DeepSeek LLM: 猫娘助手回复."""
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        return "抱歉，服务端配置缺失，暂时无法回复喵~"
+    body = {
+        "model": LLM_MODEL,
+        "messages": [
+            {"role": "system", "content": LLM_PROMPT},
+            {"role": "user", "content": user_text},
+        ],
+        "max_tokens": 200,
+    }
+    req = urllib.request.Request(
+        LLM_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+    return result["choices"][0]["message"]["content"].strip()
+
+
+def tts(text: str) -> tuple[str, str]:
+    """MiMo TTS: 生成 WAV, 返回 (绝对路径, 相对 URL)."""
+    os.makedirs(TTST_DIR, exist_ok=True)
+    session = f"{int(time.time() * 1000)}"
+    wav_path = os.path.join(TTST_DIR, f"{session}.wav")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write(text)
+        text_path = f.name
+    try:
+        cmd = [
+            sys.executable, TTS_SCRIPT,
+            "--input", text_path,
+            "--output", wav_path,
+            "--voice", "design:温暖亲切的年轻女声，语气活泼自然",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0 or not os.path.isfile(wav_path):
+            raise RuntimeError(f"TTS failed (ret={proc.returncode}): {proc.stderr[-200:]}")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("TTS timed out")
+    finally:
+        try:
+            os.unlink(text_path)
+        except OSError:
+            pass
+    return wav_path, f"/tts/{session}.wav"
+
+
+def read_reading_file() -> list[str]:
+    """读取阅读 TXT, 按 PAGE_CHARS 字符分页."""
+    if not os.path.isfile(READING_FILE):
+        return ["（暂无阅读内容，请将 TXT 放到 server/reading.txt）"]
+    text = Path(READING_FILE).read_text(encoding="utf-8")
+    text = re.sub(r"\r\n", "\n", text)
+    pages = [text[i:i + PAGE_CHARS] for i in range(0, len(text), PAGE_CHARS)] or [""]
+    return pages
+
+
+def standby_content() -> dict:
+    """待机页内容: 时间 + 简单天气 + 待办(占位)."""
+    now = time.strftime("%H:%M")
+    date = time.strftime("%m月%d日 %A")
+    return {
+        "mode": "standby",
+        "time": now,
+        "date": date,
+        "weather": "广州 晴 32°C",
+        "todo": "待办: 无",
+    }
+
+
+# ---------------------------------------------------------------- handler ----
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # silence stderr noise
+        return
+
+    def _send_json(self, code: int, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_file(self, path: str, mime: str) -> None:
+        if not os.path.isfile(path):
+            self._send_json(404, {"error": "not found"})
+            return
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    # -- GET -----------------------------------------------------------
+    def do_GET(self):  # noqa: N802
+        if self.path.startswith("/healthz"):
+            self._send_json(200, {"status": "ok"})
+        elif self.path.startswith("/api/terminal/display"):
+            self._send_json(200, standby_content())
+        elif self.path.startswith("/api/terminal/reading"):
+            self._handle_reading()
+        elif self.path.startswith("/tts/"):
+            name = os.path.basename(self.path.split("?")[0])
+            self._send_file(os.path.join(TTST_DIR, name), "audio/wav")
+        else:
+            self._send_json(404, {"error": "not found"})
+
+    def _handle_reading(self) -> None:
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            page = max(1, int(q.get("page", ["1"])[0]))
+        except ValueError:
+            page = 1
+        pages = read_reading_file()
+        page = min(page, len(pages))
+        self._send_json(200, {
+            "page": page,
+            "total": len(pages),
+            "content": pages[page - 1],
+        })
+
+    # -- POST ----------------------------------------------------------
+    def do_POST(self):  # noqa: N802
+        if not self.path.startswith("/api/terminal/audio"):
+            self._send_json(404, {"error": "not found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length) if length else b""
+            content_type = self.headers.get("Content-Type", "")
+            _, pdict = cgi.parse_header(content_type)
+            pdict["boundary"] = pdict.get("boundary", "").encode("ascii")
+            fields = cgi.parse_multipart(io.BytesIO(raw), pdict)
+            file_bits = fields.get("file") or []
+            if not file_bits or not isinstance(file_bits[0], bytes):
+                self._send_json(400, {"error": "missing multipart 'file'"})
+                return
+            audio_bytes = file_bits[0]
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(400, {"error": f"bad request: {exc}"})
+            return
+
+        try:
+            transcript = stt(audio_bytes)
+            if not transcript:
+                self._send_json(502, {"error": "empty transcript"})
+                return
+            reply = llm(transcript)
+            wav_path, url = tts(reply)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            self._send_json(502, {"error": f"upstream HTTP {exc.code}: {detail}"})
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": str(exc)})
+            return
+
+        self._send_json(200, {
+            "text": transcript,
+            "reply": reply,
+            "tts_url": url,
+            "session": os.path.basename(wav_path).replace(".wav", ""),
+        })
+
+
+def main() -> None:
+    load_env()
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=8421)
+    args = ap.parse_args()
+    warnings = sys.modules.get("warnings")
+    if warnings:
+        warnings.filterwarnings("ignore", category=DeprecationWarning, module="cgi")
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"terminal-api listening on http://{args.host}:{args.port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
