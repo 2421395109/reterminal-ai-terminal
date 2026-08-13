@@ -10,7 +10,7 @@
 
 // Audio config
 #define SAMPLE_RATE     16000
-#define RECORD_SECONDS  10          // 最大录音时长 (VAD 静音检测可提前结束)
+#define RECORD_SECONDS  20          // 最大录音时长 (VAD 静音检测可提前结束); 20s=640KB PSRAM, 8MB 够用
 #define WAV_BUFFER_SIZE (SAMPLE_RATE * RECORD_SECONDS * 2)  // 16-bit mono = 320KB
 
 // VAD (voice activity detection) 参数

@@ -172,9 +172,9 @@ void runMicTest() {
     delay(300);  // 蜂鸣余音衰减, 避免污染 VAD 基线(蜂鸣与麦邻近)
     recorder.startRecording();
 
-    // Wait for record to finish (VAD early stop or 10s cap, plus margin)
+    // Wait for record to finish (VAD early stop or 20s cap, plus margin)
     unsigned long t0 = millis();
-    while (!recorder.isDone() && millis() - t0 < 11000) {
+    while (!recorder.isDone() && millis() - t0 < 21000) {
         delay(50);
     }
 
@@ -285,7 +285,7 @@ void startDialogRecording(bool playTone) {
         return;
     }
 
-    display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 10 秒喵~");
+    display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 20 秒喵~");
     currentState = STATE_DIALOG_RECORDING;
 }
 

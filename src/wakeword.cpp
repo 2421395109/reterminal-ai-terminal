@@ -46,7 +46,7 @@ bool wakewordBegin() {
     wake_i2s.setPinsPdmRx(WAKE_MIC_CLK, WAKE_MIC_DATA);
     if (!wake_i2s.begin(I2S_MODE_PDM_RX, WAKE_SAMPLE_RATE,
                         I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO,
-                        I2S_STD_SLOT_RIGHT)) {
+                        I2S_STD_SLOT_LEFT)) {   // ⚠️ 必须 LEFT: 与录音路径(audio_recorder)一致; RIGHT 采错时隙导致唤醒词永远不触发 (2026-08-14)
         Serial.println("[WakeWord] I2S PDM RX init failed");
         return false;
     }
