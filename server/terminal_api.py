@@ -90,6 +90,52 @@ def _save_raw_recording(audio_bytes: bytes) -> str | None:
 # fw=固件版本(URL 参数), rssi=WiFi 信号, batt=电池百分比 — 顶栏 UI 数据源
 _last_telemetry: dict = {"temp": None, "hum": None, "rssi": None, "batt": None, "fw": None}
 
+# ── 广州天气 + 出行建议 (中国天气网, 12h 缓存) ─────────────────────
+WEATHER_CITY = "101280101"           # 广州 (同每日早报)
+WEATHER_TTL = 12 * 3600               # 每 12 小时刷新一次
+_weather_cache: dict = {"ts": 0, "weather": "", "advice": ""}
+
+
+def fetch_weather() -> tuple[str, str]:
+    """获取广州实时天气 + 出行建议, 12h 缓存. 返回 (天气文案, 出行建议)."""
+    now = time.time()
+    if _weather_cache["ts"] and now - _weather_cache["ts"] < WEATHER_TTL:
+        return _weather_cache["weather"], _weather_cache["advice"]
+    weather, advice = "广州 --°C", "天气多变,出行注意"
+    try:
+        url = f"https://d1.weather.com.cn/weather_index/{WEATHER_CITY}.html"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0",
+                     "Referer": "https://www.weather.com.cn/"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            s = resp.read().decode("utf-8", "replace")
+        sk, zs = {}, {}
+        m = re.search(r"var dataSK =(\{.*?\});", s, re.S)
+        if m:
+            sk = json.loads(m.group(1))
+            city = sk.get("cityname", "广州")
+            temp = sk.get("temp", "--")
+            wdesc = sk.get("weather", "")
+            weather = f"{city} {wdesc} {temp}°C"
+        mz = re.search(r"var dataZS =(\{.*?\});", s, re.S)
+        if mz:
+            zs = json.loads(mz.group(1)).get("zs", {})
+        if zs.get("ct_des_s"):
+            advice = zs["ct_des_s"].strip()          # 穿衣建议, 如"建议穿长袖衬衫单裤等服装。"
+        # 带伞判断: 天气含"雨" 或 24h 降雨量 > 0
+        rain = sk.get("rain24h", 0)
+        if rain and float(rain) > 0 or "雨" in str(sk.get("weather", "")):
+            advice = "有雨记得带伞," + advice
+        _weather_cache.update(ts=now, weather=weather, advice=advice)
+        print(f"[api] weather refreshed: {weather} | {advice[:30]}", flush=True)
+    except Exception as exc:  # noqa: BLE001 — 天气失败不阻塞待机渲染
+        print(f"[api] weather fetch failed: {exc}", flush=True)
+        if _weather_cache["ts"]:                     # 有旧缓存就用旧的
+            return _weather_cache["weather"], _weather_cache["advice"]
+    return weather, advice
+
 # ---------------------------------------------------------------- helpers ----
 def stt(audio_bytes: bytes) -> str:
     """MiMo STT: multipart file upload → transcript."""
@@ -177,9 +223,10 @@ def read_reading_file() -> list[str]:
 
 
 def standby_content() -> dict:
-    """待机页内容: 时间 + 简单天气 + 室内温湿度 + 待办(占位)."""
+    """待机页内容: 时间 + 实时天气(12h 缓存) + 出行建议 + 室内温湿度 + 待办(占位)."""
     now = time.strftime("%H:%M")
     date = time.strftime("%m月%d日 %A")
+    weather, advice = fetch_weather()
     indoor = ""
     if _last_telemetry.get("temp") is not None:
         indoor = f"室内 {_last_telemetry['temp']:.1f}°C / {_last_telemetry['hum']:.0f}%"
@@ -187,8 +234,9 @@ def standby_content() -> dict:
         "mode": "standby",
         "time": now,
         "date": date,
-        "weather": "广州 晴 32°C",
+        "weather": weather,
         "indoor": indoor,
+        "advice": advice,
         "todo": "待办: 无",
     }
 
@@ -288,6 +336,7 @@ class Handler(BaseHTTPRequestHandler):
                 date_str=sc["date"],
                 weather=sc["weather"],
                 indoor=sc["indoor"],
+                advice=sc["advice"],
                 todo=sc["todo"],
                 version=self._firmware_version(),
                 rssi=_last_telemetry.get("rssi"),
