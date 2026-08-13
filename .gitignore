@@ -7,4 +7,6 @@
 *.elf
 *.map
 *.a
-src/secrets.hesp-sr-model/
+src/secrets.h
+esp-sr-model/
+server/recordings/
