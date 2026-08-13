@@ -236,11 +236,35 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, standby_content())
         elif self.path.startswith("/api/terminal/reading"):
             self._handle_reading()
+        elif self.path.startswith("/api/terminal/firmware/version"):
+            self._handle_firmware_version()
+        elif self.path.startswith("/api/terminal/firmware/bin"):
+            self._handle_firmware_bin()
         elif self.path.startswith("/tts/"):
             name = os.path.basename(self.path.split("?")[0])
             self._send_file(os.path.join(TTST_DIR, name), "audio/wav")
         else:
             self._send_json(404, {"error": "not found"})
+
+    # -- OTA 固件 -------------------------------------------------------
+    def _handle_firmware_version(self) -> None:
+        """返回最新固件版本信息 (终端 OTA 检查用). 版本文件: server/firmware/version.json"""
+        vf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmware", "version.json")
+        try:
+            with open(vf) as f:
+                self._send_json(200, json.load(f))
+        except FileNotFoundError:
+            self._send_json(200, {"version": "0.0.0", "note": "no firmware available"})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"version read failed: {exc}"})
+
+    def _handle_firmware_bin(self) -> None:
+        """返回最新固件二进制 (firmware.bin). 终端 Update 烧录用."""
+        bf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "firmware", "firmware.bin")
+        try:
+            self._send_file(bf, "application/octet-stream")
+        except FileNotFoundError:
+            self._send_json(404, {"error": "firmware not available"})
 
     def _handle_frame(self) -> None:
         """待机界面位图 (48000 bytes, GxEPD2 native 格式)."""

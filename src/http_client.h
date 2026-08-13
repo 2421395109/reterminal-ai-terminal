@@ -4,6 +4,9 @@
 #include <HTTPClient.h>
 #include <Arduino.h>
 
+// 当前固件版本 (OTA 对比用; 与服务端 firmware/version.json 对照)
+#define FIRMWARE_VERSION "1.0.1"
+
 class HermesClient {
 public:
     bool begin(const char* serverUrl);
@@ -16,6 +19,11 @@ public:
     bool getReadingFrame(uint8_t* buffer, size_t* len, int page);
     String getReadingPage(int page);
     int getLastTotalPages() { return _lastTotalPages; }
+
+    // OTA: 查询最新版本号, 有新版则返回 true 并填 latestVersion
+    bool checkFirmwareUpdate(String& latestVersion);
+    // OTA: 下载固件并烧录到备用 OTA 分区; 成功返回 true (调用方应重启)
+    bool downloadAndFlashFirmware();
 
 private:
     String _serverUrl;

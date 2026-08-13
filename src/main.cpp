@@ -54,6 +54,7 @@ void enterStandby();
 void startDialogRecording(bool playTone = true);
 void runMicTest();
 void dumpRecording();
+void runOtaUpdate();
 
 // Frame buffer (PSRAM)
 static uint8_t* frameBuf = nullptr;
@@ -134,6 +135,7 @@ void loop() {
             case 'B': fake = {KEY_LEFT, BTN_SHORT_PRESS}; break;
             case 'M': runMicTest(); break;
             case 'W': dumpRecording(); break;   // 录音并串口 dump PCM (频谱分析)
+            case 'U': runOtaUpdate(); break;    // 手动检查并执行 OTA 升级
             case 'X': display.testPattern(1); break;   // 全黑
             case 'Y': display.testPattern(2); break;   // 上半黑下半白
             case 'Z': display.testPattern(0); break;   // 全白
@@ -161,6 +163,14 @@ void loop() {
         }
     }
 #endif
+
+    // OTA 自动检查: 开机 60s 后首次, 之后每 6 小时; 仅在待机态执行 (不打断对话/阅读)
+    static unsigned long nextOtaCheck = 60000;  // 首次在启动 60s 后
+    unsigned long now = millis();
+    if (currentState == STATE_STANDBY && wifi.isConnected() && now >= nextOtaCheck) {
+        nextOtaCheck = now + 6UL * 3600UL * 1000UL;  // 之后每 6h 检查一次
+        runOtaUpdate();
+    }
 }
 
 // Mic self-test: record with VAD, then report stats so we can verify audio is real
@@ -254,6 +264,42 @@ void dumpRecording() {
     }
     recorder.reset();
     enterStandby();
+}
+
+// OTA 升级: 检查服务端版本, 有新版则下载烧录并重启 (串口 'U' 手动触发, 或定时自动检查)
+void runOtaUpdate() {
+    Serial.println("[OTA] checking for update...");
+    if (!wifi.isConnected()) {
+        Serial.println("[OTA] WiFi not connected, skip");
+        return;
+    }
+
+    String latest;
+    if (!http.checkFirmwareUpdate(latest)) {
+        Serial.println("[OTA] no update available");
+        return;
+    }
+
+    // 进入更新流程: 蜂鸣提示 + 显示更新中
+    beepSingle();
+    display.showStandby("OTA", "", "Updating to v" + latest + "...", "");
+
+    // OTA 期间不能有录音/唤醒任务占用 I2S (唤醒已禁用; 若在对话态则先回待机)
+    if (currentState != STATE_STANDBY) {
+        enterStandby();
+    }
+
+    if (http.downloadAndFlashFirmware()) {
+        Serial.println("[OTA] success, rebooting in 500ms...");
+        delay(500);
+        ESP.restart();
+    } else {
+        Serial.println("[OTA] FAILED, keeping current firmware");
+        beep(200, 300);
+        delay(300);
+        beep(200, 300);
+        enterStandby();
+    }
 }
 
 void enterStandby() {

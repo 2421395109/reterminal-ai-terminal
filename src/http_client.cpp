@@ -72,7 +72,8 @@ bool HermesClient::postTelemetry(float tempC, float humRH) {
 
     WiFiClient wifiClient;
     HTTPClient http;
-    String url = _serverUrl + "/api/terminal/telemetry";
+    // URL 带固件版本, 服务端日志可确认 OTA 后版本切换
+    String url = _serverUrl + "/api/terminal/telemetry?fw=" + String(FIRMWARE_VERSION);
 
     String body = "{\"temp\":" + String(tempC, 1) + ",\"hum\":" + String(humRH, 0) + "}";
 
@@ -314,4 +315,92 @@ String HermesClient::_extractJsonString(const String& json, const char* key) {
     int end = json.indexOf("\"", start);
     if (end < 0) return "";
     return json.substring(start, end);
+}
+
+// ── OTA ──────────────────────────────────────────────────────────────
+#include <Update.h>
+
+// 查询服务端最新固件版本; 若比本地新, 填 latestVersion 并返回 true
+bool HermesClient::checkFirmwareUpdate(String& latestVersion) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/firmware/version";
+    http.begin(wifiClient, url);
+    http.setTimeout(10000);
+
+    int code = http.GET();
+    String resp = (code == HTTP_CODE_OK) ? http.getString() : "";
+    http.end();
+
+    if (code != HTTP_CODE_OK || resp.isEmpty()) {
+        Serial.printf("[OTA] version check failed: %d\n", code);
+        return false;
+    }
+
+    latestVersion = _extractJsonString(resp, "version");
+    if (latestVersion.isEmpty()) return false;
+
+    int cmp = strcmp(latestVersion.c_str(), FIRMWARE_VERSION);
+    bool newer = (cmp > 0);  // 服务端版本号大于本地
+    Serial.printf("[OTA] local=%s remote=%s -> %s\n",
+                  FIRMWARE_VERSION, latestVersion.c_str(), newer ? "update" : "up-to-date");
+    return newer;
+}
+
+// 下载固件并写入备用 OTA 分区; 成功返回 true (调用方随后重启生效)
+bool HermesClient::downloadAndFlashFirmware() {
+    if (!WiFi.isConnected()) {
+        Serial.println("[OTA] WiFi not connected");
+        return false;
+    }
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/firmware/bin";
+    http.begin(wifiClient, url);
+    http.setTimeout(60000);  // 固件 ~1MB, 留足时间
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        Serial.printf("[OTA] download failed: %d\n", code);
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || contentLength > 0x400000) {
+        Serial.printf("[OTA] bad size: %d\n", contentLength);
+        http.end();
+        return false;
+    }
+
+    Serial.printf("[OTA] downloading %d bytes...\n", contentLength);
+
+    // Update 库默认写入当前运行 OTA 分区的另一个 (app1), 完成后自动标记切换
+    if (!Update.begin(contentLength)) {
+        Serial.printf("[OTA] Update.begin failed: %s\n", Update.errorString());
+        http.end();
+        return false;
+    }
+
+    WiFiClient* stream = http.getStreamPtr();
+    size_t written = Update.writeStream(*stream);
+    if (written != (size_t)contentLength) {
+        Serial.printf("[OTA] short write: %u/%d\n", (unsigned)written, contentLength);
+        Update.abort();
+        http.end();
+        return false;
+    }
+
+    if (!Update.end()) {
+        Serial.printf("[OTA] Update.end failed: %s\n", Update.errorString());
+        http.end();
+        return false;
+    }
+
+    http.end();
+    Serial.println("[OTA] flash OK, rebooting...");
+    return true;
 }
