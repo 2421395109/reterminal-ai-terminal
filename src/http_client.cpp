@@ -1,0 +1,131 @@
+#include "http_client.h"
+
+bool HermesClient::begin(const char* serverUrl) {
+    _serverUrl = String(serverUrl);
+    // Remove trailing slash
+    while (_serverUrl.endsWith("/")) {
+        _serverUrl = _serverUrl.substring(0, _serverUrl.length() - 1);
+    }
+    Serial.printf("[HTTP] Server: %s\n", _serverUrl.c_str());
+    return true;
+}
+
+bool HermesClient::postAudio(const uint8_t* data, size_t len) {
+    if (!WiFi.isConnected()) {
+        Serial.println("[HTTP] WiFi not connected");
+        return false;
+    }
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/audio";
+
+    http.begin(wifiClient, url);
+    http.addHeader("Content-Type", "audio/wav");
+
+    int code = http.POST(const_cast<uint8_t*>(data), len);
+    http.end();
+
+    Serial.printf("[HTTP] POST audio -> %d\n", code);
+    return code == HTTP_CODE_OK;
+}
+
+String HermesClient::getDisplayContent() {
+    if (!WiFi.isConnected()) return "";
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/display";
+
+    http.begin(wifiClient, url);
+    http.setTimeout(10000);
+
+    int code = http.GET();
+    String body = (code == HTTP_CODE_OK) ? http.getString() : "";
+    http.end();
+
+    Serial.printf("[HTTP] GET display -> %d (%d bytes)\n", code, body.length());
+    return body;
+}
+
+String HermesClient::getReadingPage(int page) {
+    if (!WiFi.isConnected()) return "";
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/reading?page=" + String(page);
+
+    http.begin(wifiClient, url);
+    http.setTimeout(10000);
+
+    int code = http.GET();
+    String body = (code == HTTP_CODE_OK) ? http.getString() : "";
+    http.end();
+
+    Serial.printf("[HTTP] GET reading page %d -> %d (%d bytes)\n", page, code, body.length());
+    return body;
+}
+
+bool HermesClient::getTTSData(uint8_t* buffer, size_t* len) {
+    if (!WiFi.isConnected()) return false;
+
+    // Step 1: Get display content to extract TTS URL
+    String displayJson = getDisplayContent();
+    if (displayJson.length() == 0) return false;
+
+    String ttsUrl = _extractJsonString(displayJson, "tts_url");
+    if (ttsUrl.length() == 0) {
+        Serial.println("[HTTP] No tts_url in display response");
+        return false;
+    }
+
+    // Step 2: Download TTS audio
+    WiFiClient wifiClient;
+    HTTPClient http;
+    http.begin(wifiClient, ttsUrl);
+    http.setTimeout(15000);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        Serial.printf("[HTTP] TTS size %d exceeds buffer %d\n", contentLength, (int)*len);
+        http.end();
+        return false;
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+
+    Serial.printf("[HTTP] TTS downloaded: %d bytes\n", (int)totalRead);
+    return totalRead == (size_t)contentLength && totalRead > 0;
+}
+
+// Simple JSON string extractor (no ArduinoJson dependency)
+String HermesClient::_extractJsonString(const String& json, const char* key) {
+    String search = String("\"") + key + "\":\"";
+    int start = json.indexOf(search);
+    if (start < 0) return "";
+
+    start += search.length();
+    int end = json.indexOf("\"", start);
+    if (end < 0) return "";
+
+    return json.substring(start, end);
+}

@@ -1,0 +1,9 @@
+.pio/
+.pioenvs/
+.piolibdeps/
+*.o
+*.d
+*.bin
+*.elf
+*.map
+*.a
