@@ -10,6 +10,14 @@ static SPIClass hspi(HSPI);
 Display::Display() : _display(nullptr), _canvas(nullptr), _mode(MODE_STANDBY) {}
 
 bool Display::begin() {
+    // 显式配置墨水屏控制引脚 (arduino-esp32 3.x 要求 pinMode 后才能 digitalWrite,
+    // 否则 CS/DC/RST 信号无效导致墨水屏从不刷新, 屏幕停留在出厂画面)
+    pinMode(PIN_CS, OUTPUT);
+    digitalWrite(PIN_CS, HIGH);
+    pinMode(PIN_DC, OUTPUT);
+    pinMode(PIN_RST, OUTPUT);
+    pinMode(PIN_BUSY, INPUT);
+
     _display = new DisplayDriver(GxEPD2_750_GDEY075T7(PIN_CS, PIN_DC, PIN_RST, PIN_BUSY));
     _canvas = new GFXcanvas1(SCREEN_W, SCREEN_H);
 
