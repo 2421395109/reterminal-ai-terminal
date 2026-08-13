@@ -171,7 +171,10 @@ def standby_content() -> dict:
 
 # ---------------------------------------------------------------- handler ----
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):  # silence stderr noise
+    def log_message(self, fmt, *args):  # silence stderr noise, keep errors visible
+        msg = fmt % args
+        if "POST" in msg or "502" in msg or "400" in msg:
+            print(f"[api] {msg}", flush=True)
         return
 
     def _send_json(self, code: int, payload: dict) -> None:
@@ -272,11 +275,14 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": f"bad telemetry: {exc}"})
 
     def _handle_dialog_frame(self) -> None:
-        """对话界面位图 (48000 bytes). 渲染最近一次 POST /audio 的真实对话."""
+        """对话界面位图 (48000 bytes). v2 聊天气泡, 渲染最近一次 POST /audio 的真实对话."""
         try:
-            from render_dialog import render_dialog_frame
-            data = render_dialog_frame(user_msg=_last_dialog.get("user", ""),
-                                       ai_msg=_last_dialog.get("reply", ""))
+            from render_dialog_v2 import render_dialog_frame
+            messages = [
+                ("user", _last_dialog.get("user", "")),
+                ("ai", _last_dialog.get("reply", "")),
+            ]
+            data = render_dialog_frame(messages, status="对话中")
         except Exception as exc:  # noqa: BLE001
             self._send_json(502, {"error": f"render failed: {exc}"})
             return
@@ -348,9 +354,12 @@ class Handler(BaseHTTPRequestHandler):
             _last_dialog.update(user=transcript, reply=reply)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
+            print(f"[api] audio upstream HTTP {exc.code}: {detail}", flush=True)
             self._send_json(502, {"error": f"upstream HTTP {exc.code}: {detail}"})
             return
         except Exception as exc:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
             self._send_json(502, {"error": str(exc)})
             return
 
