@@ -7,10 +7,11 @@
 
 static SPIClass hspi(HSPI);
 
-Display::Display() : _display(nullptr), _mode(MODE_STANDBY) {}
+Display::Display() : _display(nullptr), _canvas(nullptr), _mode(MODE_STANDBY) {}
 
 bool Display::begin() {
     _display = new DisplayDriver(GxEPD2_750_GDEY075T7(PIN_CS, PIN_DC, PIN_RST, PIN_BUSY));
+    _canvas = new GFXcanvas1(SCREEN_W, SCREEN_H);
 
     hspi.begin(PIN_SCK, -1, PIN_MOSI, -1);
     _display->epd2.selectSPI(hspi, SPISettings(2000000, MSBFIRST, SPI_MODE0));
@@ -20,119 +21,162 @@ bool Display::begin() {
     _display->setTextColor(GxEPD_BLACK);
     _display->setTextWrap(false);
 
+    _canvas->setRotation(0);
+    _canvas->setTextColor(1);   // 1 = black in canvas
+    _canvas->setTextWrap(false);
+    _canvas->fillScreen(0);     // 0 = white
+
     Serial.println("[Display] Initialized");
     return true;
+}
+
+// Blit canvas framebuffer to e-paper and refresh
+void Display::_flush() {
+    // canvas: 1=black, 0=white. GxEPD2 drawImage invert=true maps 1->black.
+    _display->drawImage(_canvas->getBuffer(), 0, 0, SCREEN_W, SCREEN_H, true, false, false);
+    _display->display(false);
 }
 
 void Display::setMode(DisplayMode mode) {
     if (_mode != mode) {
         _mode = mode;
-        _display->fillScreen(GxEPD_WHITE);
-        _display->display(false);
+        _canvas->fillScreen(0);
+        _flush();
     }
 }
 
 DisplayMode Display::getMode() { return _mode; }
 
 void Display::_drawHeader(const String& title) {
-    _display->fillRect(0, 0, SCREEN_W, 32, GxEPD_BLACK);
-    _display->setTextColor(GxEPD_WHITE);
-    _display->setFont(&FreeSansBold12pt7b);
-    _display->setCursor(8, 24);
-    _display->print(title);
+    _canvas->fillRect(0, 0, SCREEN_W, 32, 1);
+    _canvas->setTextColor(0);
+    _canvas->setFont(&FreeSansBold12pt7b);
+    _canvas->setCursor(8, 24);
+    _canvas->print(title);
 }
 
 void Display::_drawFooter(const String& hint) {
-    _display->setTextColor(GxEPD_BLACK);
-    _display->setFont(&FreeMonoBold9pt7b);
+    _canvas->setTextColor(1);
+    _canvas->setFont(&FreeMonoBold9pt7b);
     int16_t x, y;
     uint16_t w, h;
-    _display->getTextBounds(hint, 0, 0, &x, &y, &w, &h);
-    _display->setCursor((SCREEN_W - w) / 2, SCREEN_H - 8);
-    _display->print(hint);
+    _canvas->getTextBounds(hint, 0, 0, &x, &y, &w, &h);
+    _canvas->setCursor((SCREEN_W - w) / 2, SCREEN_H - 8);
+    _canvas->print(hint);
 }
 
 void Display::showStandby(const String& time, const String& date, const String& weather, const String& todo) {
     if (_mode != MODE_STANDBY) {
-        _display->fillScreen(GxEPD_WHITE);
+        _canvas->fillScreen(0);
     }
 
-    _display->setTextColor(GxEPD_BLACK);
-    _display->setFont(&FreeSansBold18pt7b);
+    _canvas->setTextColor(1);
+    _canvas->setFont(&FreeSansBold18pt7b);
     int16_t x, y;
     uint16_t w, h;
-    _display->getTextBounds(time, 0, 0, &x, &y, &w, &h);
-    _display->setCursor((SCREEN_W - w) / 2, 80);
-    _display->print(time);
+    _canvas->getTextBounds(time, 0, 0, &x, &y, &w, &h);
+    _canvas->setCursor((SCREEN_W - w) / 2, 80);
+    _canvas->print(time);
 
     // Date
-    _display->setFont(&FreeSansBold12pt7b);
-    _display->getTextBounds(date, 0, 0, &x, &y, &w, &h);
-    _display->setCursor((SCREEN_W - w) / 2, 120);
-    _display->print(date);
+    _canvas->setFont(&FreeSansBold12pt7b);
+    _canvas->getTextBounds(date, 0, 0, &x, &y, &w, &h);
+    _canvas->setCursor((SCREEN_W - w) / 2, 120);
+    _canvas->print(date);
 
     // Weather
-    _display->setFont(&FreeSansBold12pt7b);
-    _display->setCursor(16, 170);
-    _display->print(weather);
+    _canvas->setFont(&FreeSansBold12pt7b);
+    _canvas->setCursor(16, 170);
+    _canvas->print(weather);
 
     // Todo
-    _display->setFont(&FreeMonoBold12pt7b);
-    _display->setCursor(16, 220);
-    _display->print(todo);
+    _canvas->setFont(&FreeMonoBold12pt7b);
+    _canvas->setCursor(16, 220);
+    _canvas->print(todo);
 
     _drawFooter("短按:对话 | 长按:阅读");
-    _display->display(false);
+    _flush();
     _mode = MODE_STANDBY;
 }
 
 void Display::showDialog(const String& userMsg, const String& aiMsg) {
     if (_mode != MODE_DIALOG) {
-        _display->fillScreen(GxEPD_WHITE);
+        _canvas->fillScreen(0);
     }
 
     _drawHeader("小墨");
 
-    _display->setFont(&FreeMonoBold12pt7b);
-    _display->setTextColor(GxEPD_BLACK);
+    _canvas->setFont(&FreeMonoBold12pt7b);
+    _canvas->setTextColor(1);
     int16_t x, y;
     uint16_t w, h;
-    _display->getTextBounds(userMsg, 0, 0, &x, &y, &w, &h);
-    _display->setCursor(SCREEN_W - w - 8, 60);
-    _display->print(userMsg);
+    _canvas->getTextBounds(userMsg, 0, 0, &x, &y, &w, &h);
+    _canvas->setCursor(SCREEN_W - w - 8, 60);
+    _canvas->print(userMsg);
 
-    _display->setFont(&FreeMonoBold9pt7b);
-    _display->setCursor(8, 100);
-    _display->print(aiMsg);
+    _canvas->setFont(&FreeMonoBold9pt7b);
+    _canvas->setCursor(8, 100);
+    _canvas->print(aiMsg);
 
     _drawFooter("30s无操作返回待机");
-    _display->display(true);
+    _flush();
     _mode = MODE_DIALOG;
 }
 
 void Display::showReading(const String& content, int page, int total) {
     if (_mode != MODE_READING) {
-        _display->fillScreen(GxEPD_WHITE);
+        _canvas->fillScreen(0);
     }
 
     _drawHeader("阅读模式");
 
-    _display->setTextColor(GxEPD_BLACK);
-    _display->setFont(&FreeMonoBold9pt7b);
+    _canvas->setTextColor(1);
+    _canvas->setFont(&FreeMonoBold9pt7b);
     String pageInfo = String(page) + "/" + String(total);
-    _display->setCursor(SCREEN_W - 60, 24);
-    _display->print(pageInfo);
+    _canvas->setCursor(SCREEN_W - 60, 24);
+    _canvas->print(pageInfo);
 
-    _display->setFont(&FreeMonoBold12pt7b);
-    _display->setCursor(8, 60);
-    _display->print(content);
+    _canvas->setFont(&FreeMonoBold12pt7b);
+    _canvas->setCursor(8, 60);
+    _canvas->print(content);
 
     _drawFooter("左/右翻页 | 长按退出");
-    _display->display(false);
+    _flush();
     _mode = MODE_READING;
 }
 
 void Display::clear() {
-    _display->fillScreen(GxEPD_WHITE);
+    _canvas->fillScreen(0);
+    _flush();
+}
+
+// Display a server-rendered frame (48000 bytes, GxEPD2 native: 0x00=black, 0xFF=white)
+void Display::showFrame(const uint8_t* data) {
+    _display->drawImage(data, 0, 0, SCREEN_W, SCREEN_H, false, false, false);
     _display->display(false);
+    // Mirror into canvas (canvas: 1=black, opposite polarity) so dumpFramebuffer works
+    uint8_t* cb = _canvas->getBuffer();
+    for (uint32_t i = 0; i < 48000; i++) {
+        cb[i] = ~data[i];
+    }
+    _mode = MODE_STANDBY;
+}
+
+// Dump current framebuffer as PBM P4 over Serial (for remote screen preview)
+void Display::dumpFramebuffer() {
+    const uint32_t bufSize = SCREEN_W * SCREEN_H / 8;  // 48000 bytes
+    Serial.write('P');
+    Serial.write('4');
+    Serial.write('\n');
+    Serial.print(SCREEN_W);
+    Serial.write(' ');
+    Serial.print(SCREEN_H);
+    Serial.write('\n');
+    // canvas: 1=black. PBM P4: 1=black. Direct match, no invert needed.
+    const uint8_t* buf = _canvas->getBuffer();
+    for (uint32_t i = 0; i < bufSize; i++) {
+        Serial.write(buf[i]);
+    }
+    Serial.println();
+    Serial.println("//END");
 }

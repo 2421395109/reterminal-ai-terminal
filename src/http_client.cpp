@@ -48,6 +48,48 @@ String HermesClient::getDisplayContent() {
     return body;
 }
 
+// Download rendered standby frame (48000 bytes, GxEPD2 native format)
+bool HermesClient::getFrame(uint8_t* buffer, size_t* len) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/frame";
+
+    http.begin(wifiClient, url);
+    http.setTimeout(15000);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        Serial.printf("[HTTP] Frame size %d exceeds buffer %d\n", contentLength, (int)*len);
+        http.end();
+        return false;
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+    Serial.printf("[HTTP] Frame downloaded: %d bytes\n", (int)totalRead);
+    return totalRead == (size_t)contentLength && totalRead > 0;
+}
+
 String HermesClient::getReadingPage(int page) {
     if (!WiFi.isConnected()) return "";
 

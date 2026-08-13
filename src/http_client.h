@@ -8,6 +8,7 @@ public:
     bool begin(const char* serverUrl);
     bool postAudio(const uint8_t* data, size_t len);
     String getDisplayContent();
+    bool getFrame(uint8_t* buffer, size_t* len);
     String getReadingPage(int page);
     bool getTTSData(uint8_t* buffer, size_t* len);
 

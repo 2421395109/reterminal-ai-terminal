@@ -84,6 +84,15 @@ void setup() {
 }
 
 void loop() {
+    // Serial command: 'D' = dump framebuffer (remote preview)
+    if (Serial.available()) {
+        char c = Serial.read();
+        if (c == 'D') {
+            Serial.println("[Cmd] Dumping framebuffer...");
+            display.dumpFramebuffer();
+        }
+    }
+
     button.update();
     ButtonEvent evt = button.getEvent();
 
@@ -105,15 +114,21 @@ void loop() {
 
 void refreshStandby() {
     if (!wifi.isConnected()) return;
-    String content = http.getDisplayContent();
-    if (content.length() > 0) {
-        String time = jsonStr(content, "time");
-        String date = jsonStr(content, "date");
-        String weather = jsonStr(content, "weather");
-        String todo = jsonStr(content, "todo");
-        if (time.length() == 0) time = "--:--";
-        display.showStandby(time, date, weather, todo);
-        Serial.printf("[Standby] %s | %s | %s\n", time.c_str(), weather.c_str(), todo.c_str());
+    static uint8_t* frameBuf = nullptr;
+    if (frameBuf == nullptr) {
+        frameBuf = (uint8_t*)ps_malloc(48000);
+        if (!frameBuf) {
+            Serial.println("[Standby] PSRAM alloc failed");
+            return;
+        }
+    }
+    size_t frameLen = 48000;
+    if (http.getFrame(frameBuf, &frameLen) && frameLen == 48000) {
+        display.showFrame(frameBuf);
+        Serial.println("[Standby] Frame updated");
+    } else {
+        Serial.println("[Standby] Frame fetch failed, fallback to local render");
+        display.showStandby("--:--", "", "服务器不可达", "");
     }
 }
 

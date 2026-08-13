@@ -33,10 +33,14 @@ public:
     void clear();
     void setMode(DisplayMode mode);
     DisplayMode getMode();
+    void showFrame(const uint8_t* data);
+    void dumpFramebuffer();
 
 private:
     DisplayDriver* _display;
+    GFXcanvas1* _canvas;   // own framebuffer (public getBuffer)
     DisplayMode _mode;
     void _drawHeader(const String& title);
     void _drawFooter(const String& hint);
+    void _flush();
 };

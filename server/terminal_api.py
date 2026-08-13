@@ -186,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path.startswith("/healthz"):
             self._send_json(200, {"status": "ok"})
+        elif self.path.startswith("/api/terminal/frame"):
+            self._handle_frame()
         elif self.path.startswith("/api/terminal/display"):
             self._send_json(200, standby_content())
         elif self.path.startswith("/api/terminal/reading"):
@@ -195,6 +197,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(os.path.join(TTST_DIR, name), "audio/wav")
         else:
             self._send_json(404, {"error": "not found"})
+
+    def _handle_frame(self) -> None:
+        """待机界面位图 (48000 bytes, GxEPD2 native 格式)."""
+        try:
+            from render import render_standby_frame
+            data = render_standby_frame()
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"render failed: {exc}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
 
     def _handle_reading(self) -> None:
         import urllib.parse
