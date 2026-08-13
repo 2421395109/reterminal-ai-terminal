@@ -1,39 +1,27 @@
 #include "audio_player.h"
-#include <driver/i2s.h>
 
-AudioPlayer::AudioPlayer() : _playing(false) {}
+AudioPlayer::AudioPlayer() : _playing(false), _i2s(nullptr) {}
 
 bool AudioPlayer::begin() {
-    i2s_config_t i2sConfig = {
-        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
-        .sample_rate = 16000,
-        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-        .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-        .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 8,
-        .dma_buf_len = 512,
-        .use_apll = false,
-        .tx_desc_auto_clear = true,
-        .fixed_mclk = 0
-    };
+    if (_i2s) return true;
 
-    i2s_pin_config_t pinConfig = {
-        .bck_io_num = I2S_SPK_BCLK,
-        .ws_io_num = I2S_SPK_LRCK,
-        .data_out_num = I2S_SPK_DOUT,
-        .data_in_num = I2S_PIN_NO_CHANGE
-    };
-
-    i2s_driver_install(I2S_NUM_1, &i2sConfig, 0, NULL);
-    i2s_set_pin(I2S_NUM_1, &pinConfig);
+    // I2S TX via ESP_I2S (new driver, 与 ESP-SR/recorder 统一, 避免 legacy 冲突)
+    _i2s = new I2SClass(I2S_NUM_1);
+    _i2s->setPins(I2S_SPK_BCLK, I2S_SPK_LRCK, I2S_SPK_DOUT);
+    if (!_i2s->begin(I2S_MODE_STD, 16000, I2S_DATA_BIT_WIDTH_16BIT,
+                     I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT)) {
+        Serial.println("[AudioPlayer] I2S STD TX init failed");
+        delete _i2s;
+        _i2s = nullptr;
+        return false;
+    }
 
     Serial.println("[AudioPlayer] Initialized");
     return true;
 }
 
 bool AudioPlayer::play(const uint8_t* data, size_t len) {
-    if (_playing) return false;
+    if (!_i2s || _playing) return false;
 
     // Skip WAV header (44 bytes), play raw PCM
     const uint8_t* pcmData = data + 44;
@@ -42,17 +30,14 @@ bool AudioPlayer::play(const uint8_t* data, size_t len) {
     if (pcmLen <= 0) return false;
 
     _playing = true;
-    size_t bytesWritten = 0;
-    i2s_write(I2S_NUM_1, pcmData, pcmLen, &bytesWritten, portMAX_DELAY);
-    i2s_zero_dma_buffer(I2S_NUM_1);
+    size_t written = _i2s->write(pcmData, pcmLen);
     _playing = false;
 
-    return bytesWritten == pcmLen;
+    return written == pcmLen;
 }
 
 bool AudioPlayer::isPlaying() { return _playing; }
 
 void AudioPlayer::stop() {
-    i2s_zero_dma_buffer(I2S_NUM_1);
     _playing = false;
 }

@@ -6,6 +6,7 @@
 #include "audio_recorder.h"
 #include "audio_player.h"
 #include "sensor.h"
+#include "wakeword.h"
 #include "secrets.h"
 
 // Global objects
@@ -45,6 +46,8 @@ void refreshStandby();
 void enterReading();
 void gotoReadingPage(int page);
 void routeButton(ButtonState btn);
+void enterStandby();
+void startDialogRecording(bool playTone = true);
 void runMicTest();
 
 // Frame buffer (PSRAM)
@@ -57,16 +60,26 @@ static uint8_t* ensureFrameBuf() {
 }
 
 // Buzzer (GPIO45, onboard passive buzzer) — alert patterns per Seeed wiki
-// Uses direct LEDC API (core 3.x tone() has a queue/LEDC-init bug on this board)
+// Uses direct LEDC API. NOTE: core 3.3 (pioarduino) renamed legacy API:
+//   ledcSetup+ledcAttachPin -> ledcAttach(pin,freq,res); ledcDetachPin -> ledcDetach(pin)
+//   ledcWrite now takes pin (not channel). Guarded for both core versions.
 #define BUZZER_PIN   45
 #define BUZZER_CHAN  0
 void beep(int freq, int durationMs) {
+#if defined(ESP_ARDUINO_VERSION) && ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 3, 0)
+    ledcAttach(BUZZER_PIN, freq, 8);
+    ledcWrite(BUZZER_PIN, 128);   // 50% duty
+    delay(durationMs);
+    ledcWrite(BUZZER_PIN, 0);
+    ledcDetach(BUZZER_PIN);
+#else
     ledcSetup(BUZZER_CHAN, freq, 8);
     ledcAttachPin(BUZZER_PIN, BUZZER_CHAN);
     ledcWrite(BUZZER_CHAN, 128);   // 50% duty
     delay(durationMs);
     ledcWrite(BUZZER_CHAN, 0);
     ledcDetachPin(BUZZER_PIN);
+#endif
 }
 void beepSingle() { beep(1500, 120); }              // confirm: start listening
 void beepDouble() { beep(2000, 80); delay(90); beep(2000, 80); }  // done speaking
@@ -85,11 +98,14 @@ void setup() {
     http.begin(HERMES_SERVER);
     display.begin();
     button.begin();
-    // Audio: onboard PDM mic (PWR=38, CLK=42, DATA=41) + I2S DAC speaker (8-pin exp, TODO)
-    recorder.begin();
+    // Audio: 待机阶段由 ESP-SR 占用 PDM 麦做唤醒；录音器进入对话态时再初始化。
+    // recorder.begin();  // deferred until wakeword/button triggers dialog
     // player.begin();  // speaker pins still placeholder (15/16/17), enable after wiring
     // SHT4x temp/humidity sensor (I2C SDA=19 SCL=20)
     sensor.begin();
+
+    // 默认进入待机并启动唤醒词监听。
+    enterStandby();
 
     if (wifi.isConnected()) {
         refreshStandby();
@@ -124,11 +140,26 @@ void loop() {
     // Always run current state handler every frame: it checks recording done,
     // timeouts, and standby refresh — buttons are just optional input.
     routeButton(btn);
+
+    // 唤醒词检测标志由 ESP_SR 回调设置，在主循环里做状态切换，避免在回调里
+    // 直接卸载 I2S/ESP_SR 造成竞态。
+    if (wakewordDetected) {
+        wakewordDetected = false;
+        if (currentState == STATE_STANDBY) {
+            Serial.println("[WakeWord] detected -> DIALOG");
+            startDialogRecording(false);  // 回调已响蜂鸣
+        }
+    }
 }
 
 // Mic self-test: record with VAD, then report stats so we can verify audio is real
 void runMicTest() {
     Serial.println("[MicTest] starting recording (VAD, max 10s)...");
+    if (wakewordIsRunning()) wakewordEnd();
+    if (!recorder.isInitialized() && !recorder.begin()) {
+        Serial.println("[MicTest] recorder init failed");
+        return;
+    }
     if (recorder.isDone()) recorder.reset();
     if (recorder.isRecording()) { Serial.println("[MicTest] already recording, abort"); return; }
 
@@ -145,6 +176,7 @@ void runMicTest() {
     size_t size = recorder.getSize();
     if (!buf || size <= 44) {
         Serial.printf("[MicTest] FAIL: no data (size=%u)\n", size);
+        enterStandby();
         return;
     }
 
@@ -168,6 +200,7 @@ void runMicTest() {
     Serial.println(peak > 200 ? "[MicTest] PASS: mic captured real audio"
                               : "[MicTest] WARN: mostly silence — check PDM wiring/power");
     recorder.reset();
+    enterStandby();
 }
 
 void routeButton(ButtonState btn) {
@@ -177,6 +210,39 @@ void routeButton(ButtonState btn) {
         case STATE_DIALOG_WAITING: handleDialogWaiting(btn); break;
         case STATE_READING: handleReading(btn); break;
     }
+}
+
+void enterStandby() {
+    // 释放对话态可能仍在占用的 legacy I2S 驱动，再把 PDM 麦交还给 ESP-SR。
+    if (recorder.isInitialized()) {
+        recorder.end();
+    }
+    if (!wakewordIsRunning()) {
+        wakewordBegin();
+    }
+    currentState = STATE_STANDBY;
+}
+
+void startDialogRecording(bool playTone) {
+    // 停止 ESP-SR，释放其使用的 I2SClass，然后初始化 legacy recorder。
+    if (wakewordIsRunning()) {
+        wakewordEnd();
+    }
+
+    if (!recorder.isInitialized() && !recorder.begin()) {
+        Serial.println("[Dialog] recorder init failed");
+        return;
+    }
+
+    if (recorder.isDone()) recorder.reset();
+    if (!recorder.isRecording() && !recorder.startRecording()) {
+        Serial.println("[Dialog] recorder start failed");
+        return;
+    }
+
+    if (playTone) beepSingle();
+    display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 10 秒喵~");
+    currentState = STATE_DIALOG_RECORDING;
 }
 
 void refreshStandby() {
@@ -209,11 +275,7 @@ void handleStandby(ButtonState btn) {
 
     if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> DIALOG (SELECT short)");
-        beepSingle();  // "start listening" confirm
-        if (recorder.isDone()) recorder.reset();
-        if (!recorder.isRecording()) recorder.startRecording();
-        display.showDialog("小墨在听…", "请说话，说完停顿即可，最长 10 秒喵~");
-        currentState = STATE_DIALOG_RECORDING;
+        startDialogRecording(true);
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> READING (SELECT long)");
         enterReading();
@@ -253,17 +315,18 @@ void handleDialogRecording(ButtonState btn) {
         String ttsUrl = "";
         bool ok = wifi.isConnected() && http.postAudio(recorder.getBuffer(), size, reply, ttsUrl);
 
-        // Download TTS audio (future: play via I2S DAC speaker)
-        if (ok && ttsUrl.length() > 0) {
-            uint8_t* audioBuf = (uint8_t*)ps_malloc(500000);  // up to ~500KB
-            if (audioBuf) {
-                size_t audioLen = 500000;
-                if (http.getTTSData(ttsUrl.c_str(), audioBuf, &audioLen)) {
-                    Serial.printf("[Audio] TTS downloaded: %d bytes (playback TBD)\n", audioLen);
-                }
-                free(audioBuf);
-            }
-        }
+        // NOTE: TTS 音频下载已暂停 —— 当前无喇叭, 不播放; 等 8-pin I2S DAC 喇叭接线后启用
+        // (服务端仍会生成 tts_url, 只是固件不再下载, 对话响应更快)
+        // if (ok && ttsUrl.length() > 0) {
+        //     uint8_t* audioBuf = (uint8_t*)ps_malloc(500000);  // up to ~500KB
+        //     if (audioBuf) {
+        //         size_t audioLen = 500000;
+        //         if (http.getTTSData(ttsUrl.c_str(), audioBuf, &audioLen)) {
+        //             Serial.printf("[Audio] TTS downloaded: %d bytes (playback TBD)\n", audioLen);
+        //         }
+        //         free(audioBuf);
+        //     }
+        // }
 
         currentState = STATE_DIALOG_WAITING;
         dialogSilenceStart = millis();
@@ -286,26 +349,26 @@ void handleDialogRecording(ButtonState btn) {
 void handleDialogWaiting(ButtonState btn) {
     if (millis() - dialogSilenceStart > DIALOG_TIMEOUT_MS) {
         Serial.println("[State] DIALOG -> STANDBY (timeout)");
+        enterStandby();
         refreshStandby();
-        currentState = STATE_STANDBY;
         return;
     }
 
     if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] DIALOG -> RECORDING (next turn)");
-        currentState = STATE_DIALOG_RECORDING;
+        startDialogRecording(true);
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] DIALOG -> STANDBY (exit)");
+        enterStandby();
         refreshStandby();
-        currentState = STATE_STANDBY;
     }
 }
 
 void handleReading(ButtonState btn) {
     if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] READING -> STANDBY");
+        enterStandby();
         refreshStandby();
-        currentState = STATE_STANDBY;
     } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_RIGHT) {
         if (currentPage < totalPages) gotoReadingPage(currentPage + 1);
     } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_LEFT) {

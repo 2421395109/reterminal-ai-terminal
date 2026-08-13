@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "ESP_I2S.h"
 
 // I2S Speaker pins (8-pin expansion port)
 // TODO: Confirm exact pins, currently placeholder
@@ -17,4 +18,5 @@ public:
 
 private:
     bool _playing;
+    I2SClass* _i2s;
 };

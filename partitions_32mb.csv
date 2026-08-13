@@ -1,0 +1,11 @@
+# reTerminal E1001 32MB flash 自定义分区表
+# app 分区扩大 (原 0x10000 偏移) + model 分区 (ESP-SR 模型 ~900KB)
+# 总占用约 11MB / 32MB
+# Name,   Type, SubType, Offset,  Size,     Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x400000,
+app1,     app,  ota_1,   0x410000, 0x400000,
+spiffs,   data, spiffs,  0x810000, 0x100000,
+model,    data, spiffs,  0x910000, 0x200000,
+coredump, data, coredump,0xB10000, 0x10000,

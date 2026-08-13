@@ -1,6 +1,6 @@
 #pragma once
 #include <Arduino.h>
-#include <driver/i2s.h>
+#include "ESP_I2S.h"
 
 // PDM Microphone pins (reTerminal E1001 built-in mic — Seeed wiki confirmed)
 // PDM = Pulse Density Modulation, decoded by ESP32-S3 I2S peripheral in PDM mode
@@ -23,6 +23,8 @@ class AudioRecorder {
 public:
     AudioRecorder();
     bool begin();
+    void end();
+    bool isInitialized() const { return _initialized; }
     bool startRecording();
     bool isRecording();
     bool isDone();
@@ -33,10 +35,12 @@ public:
 private:
     bool _recording;
     bool _done;
+    bool _initialized;
     uint8_t* _buffer;
     size_t _bufferSize;
     size_t _dataSize;
     TaskHandle_t _taskHandle;
+    I2SClass* _i2s;
     static void _recordTask(void* param);
     void _writeWavHeader();
 };

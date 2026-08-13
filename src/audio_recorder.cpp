@@ -1,10 +1,12 @@
 #include "audio_recorder.h"
 
 AudioRecorder::AudioRecorder()
-    : _recording(false), _done(false), _buffer(nullptr),
-      _bufferSize(WAV_BUFFER_SIZE + 44), _dataSize(0), _taskHandle(nullptr) {}
+    : _recording(false), _done(false), _initialized(false), _buffer(nullptr),
+      _bufferSize(WAV_BUFFER_SIZE + 44), _dataSize(0), _taskHandle(nullptr), _i2s(nullptr) {}
 
 bool AudioRecorder::begin() {
+    if (_initialized) return true;
+
     _buffer = (uint8_t*)ps_malloc(_bufferSize);
     if (!_buffer) {
         Serial.println("[AudioRecorder] PSRAM alloc failed!");
@@ -16,45 +18,44 @@ bool AudioRecorder::begin() {
     digitalWrite(I2S_MIC_PWR_EN, HIGH);
     delay(50);  // give the LDO and PDM decimation filter time to start up
 
-    // Step 2: configure I2S in PDM RX mode for the built-in PDM mic
-    // E1001 onboard mic is PDM (Pulse Density Modulation), decoded by the
-    // ESP32-S3 I2S peripheral in PDM mode (Seeed wiki: PDM_CLK=GPIO42, PDM_DATA=GPIO41)
-    i2s_config_t i2sConfig = {
-        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM),
-        .sample_rate = SAMPLE_RATE,
-        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-        .communication_format = I2S_COMM_FORMAT_STAND_I2S,
-        .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
-        .dma_buf_count = 8,
-        .dma_buf_len = 512,
-        .use_apll = false,
-        .tx_desc_auto_clear = false,
-        .fixed_mclk = 0
-    };
-
-    // PDM mode: BCK unused, WS pin carries PDM clock (GPIO42), SD = PDM data (GPIO41)
-    i2s_pin_config_t pinConfig = {
-        .bck_io_num = I2S_PIN_NO_CHANGE,
-        .ws_io_num = I2S_MIC_CLK,
-        .data_out_num = I2S_PIN_NO_CHANGE,
-        .data_in_num = I2S_MIC_SD
-    };
-
-    i2s_driver_install(I2S_NUM_0, &i2sConfig, 0, NULL);
-    i2s_set_pin(I2S_NUM_0, &pinConfig);
-    i2s_set_pdm_rx_down_sample(I2S_NUM_0, I2S_PDM_DSR_16S);
-
-    // Step 3: warm up — discard a few DMA buffers so the PDM filter settles
-    uint8_t dummy[512];
-    size_t read = 0;
-    for (int i = 0; i < 3; i++) {
-        i2s_read(I2S_NUM_0, dummy, sizeof(dummy), &read, pdMS_TO_TICKS(500));
+    // Step 2: configure I2S in PDM RX mode via ESP_I2S (new driver, 与 ESP-SR 统一)
+    _i2s = new I2SClass(I2S_NUM_0);
+    _i2s->setPinsPdmRx(I2S_MIC_CLK, I2S_MIC_SD);
+    if (!_i2s->begin(I2S_MODE_PDM_RX, SAMPLE_RATE,
+                     I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO,
+                     I2S_STD_SLOT_RIGHT)) {
+        Serial.println("[AudioRecorder] I2S PDM RX init failed");
+        delete _i2s;
+        _i2s = nullptr;
+        return false;
     }
-    i2s_zero_dma_buffer(I2S_NUM_0);
+    _i2s->setTimeout(1000);
 
+    // Step 3: warm up — discard a few buffers so the PDM filter settles
+    uint8_t dummy[512];
+    _i2s->readBytes((char*)dummy, sizeof(dummy));
+    _i2s->readBytes((char*)dummy, sizeof(dummy));
+    _i2s->readBytes((char*)dummy, sizeof(dummy));
+
+    _initialized = true;
     Serial.println("[AudioRecorder] PDM mic initialized (PWR=38 CLK=42 DATA=41)");
     return true;
+}
+
+void AudioRecorder::end() {
+    if (!_initialized) return;
+    if (_recording) {
+        Serial.println("[AudioRecorder] busy: cannot uninit while recording");
+        return;
+    }
+
+    if (_i2s) {
+        _i2s->end();
+        delete _i2s;
+        _i2s = nullptr;
+    }
+    _initialized = false;
+    Serial.println("[AudioRecorder] PDM mic driver released");
 }
 
 void AudioRecorder::_recordTask(void* param) {
@@ -78,8 +79,8 @@ void AudioRecorder::_recordTask(void* param) {
 
     while (bytesRead < totalBytes) {
         size_t toRead = min((size_t)512, totalBytes - bytesRead);
-        size_t actuallyRead = 0;
-        i2s_read(I2S_NUM_0, dataPtr + bytesRead, toRead, &actuallyRead, portMAX_DELAY);
+        size_t actuallyRead = self->_i2s->readBytes((char*)(dataPtr + bytesRead), toRead);
+        if (actuallyRead == 0) break;  // timeout/error guard
         bytesRead += actuallyRead;
 
         // VAD: compute RMS over the latest window, detect end-of-speech silence
