@@ -1,16 +1,164 @@
 #include <Arduino.h>
+#include "wifi_manager.h"
+#include "http_client.h"
+#include "display.h"
+#include "button.h"
+#include "audio_recorder.h"
+#include "audio_player.h"
+
+// Global objects
+WiFiManager wifi;
+HermesClient http;
+Display display;
+Button button;
+AudioRecorder recorder;
+AudioPlayer player;
+
+// State machine
+enum State {
+    STATE_STANDBY,
+    STATE_DIALOG_RECORDING,
+    STATE_DIALOG_WAITING,
+    STATE_READING
+};
+State currentState = STATE_STANDBY;
+
+// Timing
+unsigned long lastStandbyRefresh = 0;
+unsigned long dialogSilenceStart = 0;
+const unsigned long STANDBY_REFRESH_MS = 300000;  // 5 min
+const unsigned long DIALOG_TIMEOUT_MS = 30000;     // 30s
+
+// Reading state
+int currentPage = 0;
+int totalPages = 0;
+
+// Forward declarations
+void handleStandby(ButtonEvent evt);
+void handleDialogRecording(ButtonEvent evt);
+void handleDialogWaiting(ButtonEvent evt);
+void handleReading(ButtonEvent evt);
 
 void setup() {
     Serial.begin(115200);
     delay(1000);
-    Serial.println("reTerminal E1001 booting...");
+    Serial.println("\n=== reTerminal E1001 Smart Terminal ===");
     Serial.printf("Chip: %s, Flash: %dMB, PSRAM: %dMB\n",
                   ESP.getChipModel(),
                   ESP.getFlashChipSize() / (1024 * 1024),
                   ESP.getPsramSize() / (1024 * 1024));
+
+    // Init modules
+    wifi.begin();
+    http.begin("http://192.168.31.204:8420");
+    display.begin();
+    button.begin();
+    // Audio modules init later (need confirmed I2S pins)
+
+    // Show initial standby
+    display.showStandby("--:--", "Connecting...", "");
 }
 
 void loop() {
-    Serial.println("Alive");
-    delay(5000);
+    button.update();
+    ButtonEvent evt = button.getEvent();
+
+    switch (currentState) {
+        case STATE_STANDBY:
+            handleStandby(evt);
+            break;
+        case STATE_DIALOG_RECORDING:
+            handleDialogRecording(evt);
+            break;
+        case STATE_DIALOG_WAITING:
+            handleDialogWaiting(evt);
+            break;
+        case STATE_READING:
+            handleReading(evt);
+            break;
+    }
+}
+
+void handleStandby(ButtonEvent evt) {
+    // Periodic refresh
+    if (millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
+        lastStandbyRefresh = millis();
+        if (wifi.isConnected()) {
+            String content = http.getDisplayContent();
+            if (content.length() > 0) {
+                // Parse JSON and update display
+                // For now, just show the raw content
+                display.showStandby("Hermes", content, "");
+            }
+        }
+    }
+
+    // Button events
+    if (evt == BTN_SHORT_PRESS) {
+        Serial.println("[State] STANDBY -> DIALOG_RECORDING");
+        // TODO: Start recording when mic pins confirmed
+        // recorder.startRecording();
+        currentState = STATE_DIALOG_RECORDING;
+    } else if (evt == BTN_LONG_PRESS) {
+        Serial.println("[State] STANDBY -> READING");
+        currentPage = 1;
+        if (wifi.isConnected()) {
+            String content = http.getReadingPage(currentPage);
+            if (content.length() > 0) {
+                display.showReading(content, currentPage, totalPages);
+            }
+        }
+        currentState = STATE_READING;
+    }
+}
+
+void handleDialogRecording(ButtonEvent evt) {
+    // TODO: When recording is done, upload and get response
+    // For now, simulate a dialog turn
+    currentState = STATE_DIALOG_WAITING;
+    dialogSilenceStart = millis();
+
+    if (wifi.isConnected()) {
+        // Simulated: show a demo dialog
+        display.showDialog("Hello!", "主人你好，有什么可以帮你的喵~");
+    }
+}
+
+void handleDialogWaiting(ButtonEvent evt) {
+    // Timeout back to standby
+    if (millis() - dialogSilenceStart > DIALOG_TIMEOUT_MS) {
+        Serial.println("[State] DIALOG -> STANDBY (timeout)");
+        display.showStandby("Hermes", "待机中...", "短按:对话 | 长按:阅读");
+        currentState = STATE_STANDBY;
+    }
+
+    // Short press for next dialog turn
+    if (evt == BTN_SHORT_PRESS) {
+        currentState = STATE_DIALOG_RECORDING;
+    }
+}
+
+void handleReading(ButtonEvent evt) {
+    if (evt == BTN_LONG_PRESS) {
+        Serial.println("[State] READING -> STANDBY");
+        display.showStandby("Hermes", "待机中...", "短按:对话 | 长按:阅读");
+        currentState = STATE_STANDBY;
+        return;
+    }
+
+    // Left/Right button for page flip
+    if (evt == BTN_SHORT_PRESS) {
+        // TODO: Determine which button (left=prev, right=next)
+        if (currentPage < totalPages) {
+            currentPage++;
+        } else {
+            currentPage = 1;
+        }
+        if (wifi.isConnected()) {
+            String content = http.getReadingPage(currentPage);
+            if (content.length() > 0) {
+                display.showReading(content, currentPage, totalPages);
+            }
+        }
+    }
 }
