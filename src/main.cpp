@@ -27,6 +27,10 @@ enum State {
 };
 State currentState = STATE_STANDBY;
 
+// ⚠️ 唤醒词功能暂时禁用 (2026-08-14): ESP-SR 库反复 sr_stop/sr_start 后 AFE 假活
+// (第二次监听"初始化成功"但检测不到词), 根治方案(唤醒常驻+pause)待做, 先只用按钮唤醒。
+#define WAKEWORD_DISABLED 1
+
 // Timing
 unsigned long lastStandbyRefresh = 0;
 unsigned long dialogSilenceStart = 0;
@@ -148,6 +152,7 @@ void loop() {
 
     // 唤醒词检测标志由 ESP_SR 回调设置，在主循环里做状态切换，避免在回调里
     // 直接卸载 I2S/ESP_SR 造成竞态。
+#ifndef WAKEWORD_DISABLED
     if (wakewordDetected) {
         wakewordDetected = false;
         if (currentState == STATE_STANDBY) {
@@ -155,6 +160,7 @@ void loop() {
             startDialogRecording(false);  // 回调已响蜂鸣
         }
     }
+#endif
 }
 
 // Mic self-test: record with VAD, then report stats so we can verify audio is real
@@ -255,9 +261,11 @@ void enterStandby() {
     if (recorder.isInitialized()) {
         recorder.end();
     }
+#ifndef WAKEWORD_DISABLED
     if (!wakewordIsRunning()) {
         wakewordBegin();
     }
+#endif
     currentState = STATE_STANDBY;
 }
 

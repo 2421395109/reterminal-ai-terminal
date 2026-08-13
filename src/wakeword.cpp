@@ -20,9 +20,8 @@ volatile bool wakewordDetected = false;
 extern void beepSingle();
 
 static void onWakeEvent(sr_event_t event, int command_id, int phrase_id) {
-    (void)command_id;
-    (void)phrase_id;
-
+    // ⚠️ 诊断: 打印所有事件, 排查第二次唤醒失效时 AFE 是否活着
+    Serial.printf("[WakeWord] event=%d cmd=%d phrase=%d\n", (int)event, command_id, phrase_id);
     if (event == SR_EVENT_WAKEWORD) {
         // 按要求在回调里给一个确认音，再让主循环安全地切状态。
         beepSingle();
@@ -51,6 +50,21 @@ bool wakewordBegin() {
         return false;
     }
     wake_i2s.setTimeout(1000);
+
+    // ⚠️ 诊断探针: begin 成功后读 100ms 数据算 RMS, 验证 I2S 数据流是否真的恢复
+    // (排查"第一次能唤醒、对话回待机后第二次唤醒失效" — 切换后 I2S 外设可能没真正吐数据)
+    {
+        Serial.printf("[WakeWord] probe: heap_internal=%u heap_psram=%u\n",
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        int16_t probe[1600];  // 100ms @16k
+        size_t got = wake_i2s.readBytes((char*)probe, sizeof(probe));
+        int64_t sumSq = 0;
+        size_t n = got / 2;
+        for (size_t i = 0; i < n; i++) sumSq += (int64_t)probe[i] * probe[i];
+        double rms = n ? sqrt((double)sumSq / n) : 0;
+        Serial.printf("[WakeWord] probe: got=%u rms=%.0f (期望有数据流)\n", (unsigned)got, rms);
+    }
 
     ESP_SR.onEvent(onWakeEvent);
     if (!ESP_SR.begin(wake_i2s, wake_commands, 0, SR_CHANNELS_MONO,
