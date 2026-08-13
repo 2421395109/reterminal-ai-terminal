@@ -11,9 +11,16 @@ bool AudioRecorder::begin() {
         return false;
     }
 
-    // Configure I2S for microphone input
+    // Step 1: power up the onboard PDM microphone via TPS22916 load switch
+    pinMode(I2S_MIC_PWR_EN, OUTPUT);
+    digitalWrite(I2S_MIC_PWR_EN, HIGH);
+    delay(50);  // give the LDO and PDM decimation filter time to start up
+
+    // Step 2: configure I2S in PDM RX mode for the built-in PDM mic
+    // E1001 onboard mic is PDM (Pulse Density Modulation), decoded by the
+    // ESP32-S3 I2S peripheral in PDM mode (Seeed wiki: PDM_CLK=GPIO42, PDM_DATA=GPIO41)
     i2s_config_t i2sConfig = {
-        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
+        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX | I2S_MODE_PDM),
         .sample_rate = SAMPLE_RATE,
         .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
         .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
@@ -26,18 +33,27 @@ bool AudioRecorder::begin() {
         .fixed_mclk = 0
     };
 
+    // PDM mode: BCK unused, WS pin carries PDM clock (GPIO42), SD = PDM data (GPIO41)
     i2s_pin_config_t pinConfig = {
-        .bck_io_num = I2S_MIC_SCK,
-        .ws_io_num = I2S_MIC_WS,
+        .bck_io_num = I2S_PIN_NO_CHANGE,
+        .ws_io_num = I2S_MIC_CLK,
         .data_out_num = I2S_PIN_NO_CHANGE,
         .data_in_num = I2S_MIC_SD
     };
 
     i2s_driver_install(I2S_NUM_0, &i2sConfig, 0, NULL);
     i2s_set_pin(I2S_NUM_0, &pinConfig);
+    i2s_set_pdm_rx_down_sample(I2S_NUM_0, I2S_PDM_DSR_16S);
+
+    // Step 3: warm up — discard a few DMA buffers so the PDM filter settles
+    uint8_t dummy[512];
+    size_t read = 0;
+    for (int i = 0; i < 3; i++) {
+        i2s_read(I2S_NUM_0, dummy, sizeof(dummy), &read, pdMS_TO_TICKS(500));
+    }
     i2s_zero_dma_buffer(I2S_NUM_0);
 
-    Serial.println("[AudioRecorder] Initialized");
+    Serial.println("[AudioRecorder] PDM mic initialized (PWR=38 CLK=42 DATA=41)");
     return true;
 }
 

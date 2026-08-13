@@ -66,7 +66,9 @@ void setup() {
     http.begin(HERMES_SERVER);
     display.begin();
     button.begin();
-    // Audio modules init later (need confirmed I2S pins)
+    // Audio: onboard PDM mic (PWR=38, CLK=42, DATA=41) + I2S DAC speaker (8-pin exp, TODO)
+    recorder.begin();
+    // player.begin();  // speaker pins still placeholder (15/16/17), enable after wiring
 
     if (wifi.isConnected()) {
         refreshStandby();

@@ -2,11 +2,11 @@
 #include <Arduino.h>
 #include <driver/i2s.h>
 
-// I2S Microphone pins (reTerminal E1001 built-in mic)
-// TODO: Confirm exact pins from schematic
-#define I2S_MIC_SCK   41
-#define I2S_MIC_WS    42
-#define I2S_MIC_SD    2
+// PDM Microphone pins (reTerminal E1001 built-in mic — Seeed wiki confirmed)
+// PDM = Pulse Density Modulation, decoded by ESP32-S3 I2S peripheral in PDM mode
+#define I2S_MIC_PWR_EN 38   // GPIO38 — MIC power enable (TPS22916 load switch, active HIGH)
+#define I2S_MIC_CLK    42   // GPIO42 — PDM_CLK  (R109 in schematic)
+#define I2S_MIC_SD     41   // GPIO41 — PDM_DATA (R110 in schematic)
 
 // Audio config
 #define SAMPLE_RATE     16000
