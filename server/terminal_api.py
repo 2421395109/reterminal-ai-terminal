@@ -289,6 +289,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_firmware_version()
         elif self.path.startswith("/api/terminal/firmware/bin"):
             self._handle_firmware_bin()
+        elif self.path.startswith("/api/terminal/wallpaper"):
+            self._handle_wallpaper()
         elif self.path.startswith("/tts/"):
             name = os.path.basename(self.path.split("?")[0])
             self._send_file(os.path.join(TTST_DIR, name), "audio/wav")
@@ -325,6 +327,38 @@ class Handler(BaseHTTPRequestHandler):
                 return json.load(f).get("version", "")
         except Exception:  # noqa: BLE001
             return ""
+
+    def _wallpaper_bins(self) -> list[str]:
+        """壁纸文件列表 (按文件名排序, 顺序即切换顺序)."""
+        wd = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wallpapers")
+        return sorted(glob.glob(os.path.join(wd, "*.bin")))
+
+    def _handle_wallpaper(self) -> None:
+        """壁纸位图 (48000 bytes). GET /api/terminal/wallpaper?index=N; X-Total-Wallpapers 头携带总数."""
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            index = int(q.get("index", ["0"])[0])
+        except ValueError:
+            index = 0
+        bins = self._wallpaper_bins()
+        if not bins:
+            self._send_json(404, {"error": "no wallpapers"})
+            return
+        index = max(0, min(index, len(bins) - 1))
+        try:
+            with open(bins[index], "rb") as f:
+                data = f.read()
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"read failed: {exc}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Total-Wallpapers", str(len(bins)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def _handle_frame(self) -> None:
         """待机界面位图 (48000 bytes, GxEPD2 native 格式)."""

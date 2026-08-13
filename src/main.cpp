@@ -42,6 +42,10 @@ int currentPage = 1;
 int totalPages = 1;
 bool readingPortrait = false;   // 阅读模式方向: false=横屏, true=竖屏 (RIGHT 长按切换)
 
+// Wallpaper state (待机态): -1=UI 模式, 0..N-1=壁纸模式第 N 张 (RIGHT/LEFT 短按循环切换)
+int wallpaperIndex = -1;
+int totalWallpapers = 0;
+
 // Forward declarations
 void handleStandby(ButtonState btn);
 void handleDialogRecording(ButtonState btn);
@@ -49,6 +53,7 @@ void handleDialogWaiting(ButtonState btn);
 void handleReading(ButtonState btn);
 void refreshStandby();
 void enterReading();
+bool loadWallpaper(int index);
 void gotoReadingPage(int page);
 void routeButton(ButtonState btn);
 void enterStandby();
@@ -334,6 +339,7 @@ void enterStandby() {
         wakewordBegin();
     }
 #endif
+    wallpaperIndex = -1;   // 回到 UI 模式 (壁纸模式不跨状态保留)
     currentState = STATE_STANDBY;
 }
 
@@ -390,7 +396,8 @@ void refreshStandby() {
 }
 
 void handleStandby(ButtonState btn) {
-    if (millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
+    // UI 模式才做 5 分钟自动刷新; 壁纸模式保持壁纸显示
+    if (wallpaperIndex < 0 && millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
         lastStandbyRefresh = millis();
         refreshStandby();
     }
@@ -401,6 +408,31 @@ void handleStandby(ButtonState btn) {
     } else if (btn.event == BTN_LONG_PRESS && btn.key == KEY_SELECT) {
         Serial.println("[State] STANDBY -> READING (SELECT long)");
         enterReading();
+    } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_RIGHT) {
+        // 下一状态: UI(-1) → 壁纸0 → … → 壁纸N-1 → UI (循环)
+        int n = totalWallpapers > 0 ? totalWallpapers : 1;
+        int st = wallpaperIndex + 1;              // -1 → 0 (UI 占一个槽位)
+        st = (st + 1) % (n + 1);
+        wallpaperIndex = st - 1;
+        Serial.printf("[Wallpaper] next -> %d (total %d)\n", wallpaperIndex, totalWallpapers);
+        if (wallpaperIndex < 0) {
+            refreshStandby();
+        } else if (!loadWallpaper(wallpaperIndex)) {
+            wallpaperIndex = -1;                  // 请求失败回退 UI
+            refreshStandby();
+        }
+    } else if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_LEFT) {
+        int n = totalWallpapers > 0 ? totalWallpapers : 1;
+        int st = wallpaperIndex + 1;
+        st = (st - 1 + n + 1) % (n + 1);
+        wallpaperIndex = st - 1;
+        Serial.printf("[Wallpaper] prev -> %d (total %d)\n", wallpaperIndex, totalWallpapers);
+        if (wallpaperIndex < 0) {
+            refreshStandby();
+        } else if (!loadWallpaper(wallpaperIndex)) {
+            wallpaperIndex = -1;
+            refreshStandby();
+        }
     }
 }
 
@@ -409,6 +441,22 @@ void enterReading() {
     totalPages = 1;
     currentState = STATE_READING;
     gotoReadingPage(1);
+}
+
+// 加载并显示第 index 张壁纸 (成功返回 true, 失败返回 false)
+bool loadWallpaper(int index) {
+    if (!wifi.isConnected()) return false;
+    uint8_t* buf = ensureFrameBuf();
+    if (!buf) return false;
+    size_t frameLen = 48000;
+    int total = totalWallpapers;
+    if (http.getWallpaperFrame(buf, &frameLen, index, total) && frameLen == 48000) {
+        display.showFrame(buf);
+        totalWallpapers = total;
+        Serial.printf("[Wallpaper] showing #%d / %d\n", index, totalWallpapers);
+        return true;
+    }
+    return false;
 }
 
 void gotoReadingPage(int page) {

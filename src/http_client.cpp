@@ -244,6 +244,55 @@ bool HermesClient::getReadingFrame(uint8_t* buffer, size_t* len, int page, bool 
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
+// Download rendered wallpaper frame (48000 bytes); totalWallpapers 从响应头取
+bool HermesClient::getWallpaperFrame(uint8_t* buffer, size_t* len, int index, int& totalWallpapers) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/wallpaper?index=" + String(index);
+
+    http.begin(wifiClient, url);
+    http.setTimeout(15000);
+    const char* headerKeys[] = {"X-Total-Wallpapers"};
+    http.collectHeaders(headerKeys, 1);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        Serial.printf("[HTTP] wallpaper #%d -> %d\n", index, code);
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        http.end();
+        return false;
+    }
+
+    String totalStr = http.header("X-Total-Wallpapers");
+    if (totalStr.length() > 0) {
+        totalWallpapers = totalStr.toInt();
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+    Serial.printf("[HTTP] wallpaper #%d: %d bytes (total=%d)\n", index, (int)totalRead, totalWallpapers);
+    return totalRead == (size_t)contentLength && totalRead > 0;
+}
+
 String HermesClient::getReadingPage(int page) {
     if (!WiFi.isConnected()) return "";
 

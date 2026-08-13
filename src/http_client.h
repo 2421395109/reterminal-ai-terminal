@@ -5,7 +5,7 @@
 #include <Arduino.h>
 
 // 当前固件版本 (OTA 对比用; 与服务端 firmware/version.json 对照; 待机页顶栏同源显示)
-#define FIRMWARE_VERSION "1.0.3"
+#define FIRMWARE_VERSION "1.0.4"
 
 class HermesClient {
 public:
@@ -17,6 +17,7 @@ public:
     bool getFrame(uint8_t* buffer, size_t* len);
     bool getDialogFrame(uint8_t* buffer, size_t* len);
     bool getReadingFrame(uint8_t* buffer, size_t* len, int page, bool portrait);
+    bool getWallpaperFrame(uint8_t* buffer, size_t* len, int index, int& totalWallpapers);
     String getReadingPage(int page);
     int getLastTotalPages() { return _lastTotalPages; }
 
