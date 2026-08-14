@@ -90,9 +90,9 @@ def _save_raw_recording(audio_bytes: bytes) -> str | None:
 # fw=固件版本(URL 参数), rssi=WiFi 信号, batt=电池百分比 — 顶栏 UI 数据源
 _last_telemetry: dict = {"temp": None, "hum": None, "rssi": None, "batt": None, "fw": None}
 
-# ── 广州天气 + 出行建议 (中国天气网, 12h 缓存) ─────────────────────
+# ── 广州天气 + 出行建议 (中国天气网, 5min 缓存) ─────────────────────
 WEATHER_CITY = "101280101"           # 广州 (同每日早报)
-WEATHER_TTL = 12 * 3600               # 每 12 小时刷新一次
+WEATHER_TTL = 5 * 60                  # 每 5 分钟刷新一次 (与待机整屏刷新同步)
 _weather_cache: dict = {"ts": 0, "weather": "", "advice": ""}
 
 
