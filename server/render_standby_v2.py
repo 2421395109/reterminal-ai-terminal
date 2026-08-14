@@ -279,6 +279,9 @@ if __name__ == "__main__":
         go_usage=demo_usage, version="1.0.7", rssi=-55, battery=78,
     )
     img = Image.frombytes("1", (W, H), data, "raw", "1")
-    img = img.convert("RGB").resize((W // 2, H // 2), Image.NEAREST)
-    img.save("/home/chenyang/reterminal-firmware/docs/standby_v3.png")
-    print(f"rendered {len(data)} bytes -> docs/standby_v3.png")
+    # 原始分辨率 RGB 图 (与墨水屏像素 1:1, 800×480) — 发布用
+    img.convert("RGB").save("/home/chenyang/reterminal-firmware/docs/standby_v3.png")
+    # 2x 硬边放大版 (NEAREST 保持像素硬边, 网页展示更醒目)
+    img.convert("RGB").resize((W * 2, H * 2), Image.NEAREST).save(
+        "/home/chenyang/reterminal-firmware/docs/standby_v3_2x.png")
+    print(f"rendered {len(data)} bytes -> docs/standby_v3.png (800x480) + standby_v3_2x.png (1600x960)")
