@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""reTerminal E1001 待机界面渲染 v2 — 现代化简洁设计.
+"""reTerminal E1001 待机界面渲染 v3 — 时间左上(1/4屏) + OpenCode Go 用量右上.
 
-设计语言 (调研自 epaper-components / Mudita Mindful Design / withintent):
-- 零动画/渐变/半透明; 纯黑白 1-bit, 层级靠字号+线框+间距
-- 区块化布局: 时钟区 / 日期区 / 天气卡片 / 待办列表
-- 时钟用 Inter Bold 可变字体 (现代几何感), 中文用 Noto Sans CJK
+布局 (800×480, 四分之一 = 400×240):
+- 左上象限 (0,0)-(400,240): 遥测顶行(品牌/版本/室内温湿度/WiFi/电池) + 大时钟 + 装饰线 + 日期
+- 右上象限 (400,0)-(800,240): OpenCode Go 用量卡 (滚动5h/周/月 三窗口进度条 + 重置时间)
+- 下半屏 (0,240)-(800,480): 天气卡(含出行建议) + 待办卡
 
+设计语言: 零动画/渐变/半透明; 纯黑白 1-bit; 层级靠字号+线框+间距.
 输出: GxEPD2 native (0x00=black, 0xFF=white), 48000 bytes
 """
-import io
+import math
 import time
 from PIL import Image, ImageDraw, ImageFont
 
@@ -47,9 +48,7 @@ def _font(kind, size, weight=None):
 
 def _draw_wifi_icon(draw, cx, cy_base, level):
     """手机经典扇形 WiFi 图标: 底部中心点 + 向上张开的扇形波纹. level=0..4."""
-    # 底部中心圆点
     draw.ellipse((cx - 3, cy_base - 3, cx + 3, cy_base + 3), fill=BLACK)
-    # 4 段波纹弧: 圆心=底部点, 跨度 120° (210°~330°, 经正上方 270°), 像扇子一样张开
     radii = [7, 12, 17, 22]
     for i in range(4):
         r = radii[i]
@@ -89,10 +88,31 @@ def _rssi_level(rssi):
     return 0
 
 
-# ── 时钟局部刷新区域 (与 render_standby_frame 的时钟坐标严格一致) ──
-# 整帧中时钟: text((W-tw)/2, 96), Inter 96px 数字占 y≈119..190 (bbox 96+23..96+94),
-# 装饰线 y=190。区域固定尺寸避免残影: 覆盖数字+装饰线, 不碰日期(210)。
-CLOCK_REGION = {"x": 220, "y": 100, "w": 360, "h": 106}
+def _draw_usage_bar(draw, x, y, w, h, pct):
+    """1-bit 进度条: 2px 边框 + 按百分比黑填充. pct=None 显示空框 (查询失败)."""
+    draw.rectangle((x, y, x + w, y + h), outline=BLACK, width=2)
+    if pct is None:
+        return
+    pct = max(0.0, min(100.0, float(pct)))
+    fw = int(round((w - 4) * pct / 100))
+    if fw > 0:
+        draw.rectangle((x + 2, y + 2, x + 2 + fw - 1, y + h - 2), fill=BLACK)
+
+
+def _local_hhmm(iso: str) -> str:
+    """ISO8601 UTC → 本地 HH:MM."""
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        return dt.astimezone().strftime("%H:%M")
+    except Exception:
+        return ""
+
+
+# ── 时钟局部刷新区域 (与 render_standby_frame 时钟坐标严格一致) ──
+# 整帧中时钟: text((400-tw)/2, 64), Inter 96px 数字 y≈87..158, 装饰线 y=180。
+# 区域固定尺寸避免残影: 覆盖数字+装饰线, 不碰日期(190)。
+CLOCK_REGION = {"x": 30, "y": 60, "w": 350, "h": 122}
 
 
 def render_clock_region(time_str: str | None = None) -> tuple[bytes, int, int, int, int]:
@@ -109,22 +129,22 @@ def render_clock_region(time_str: str | None = None) -> tuple[bytes, int, int, i
     f_clock = _font("clock", 96)
     tw = draw.textlength(time_str, font=f_clock)
     # 与 render_standby_frame 完全一致的坐标, 减去区域原点 (相对区域)
-    draw.text(((W - tw) / 2 - rx, 96 - ry), time_str, font=f_clock, fill=BLACK)
-    # 装饰线 (整帧中 y=190, 区域底部, 重画保持连续)
-    draw.line((W / 2 - 60 - rx, 190 - ry, W / 2 + 60 - rx, 190 - ry), fill=BLACK, width=1)
+    draw.text(((400 - tw) / 2 - rx, 64 - ry), time_str, font=f_clock, fill=BLACK)
+    # 装饰线 (整帧中 y=180, 区域内重画保持连续)
+    draw.line((200 - 60 - rx, 180 - ry, 200 + 60 - rx, 180 - ry), fill=BLACK, width=1)
     return img.tobytes(), rx, ry, rw, rh
 
 
 def render_standby_frame(time_str=None, date_str=None,
                          weather="广州 晴 32°C", indoor="", advice="", todo="待办: 无",
-                         version=None, rssi=None, battery=None) -> bytes:
-    """渲染现代化待机界面 → GxEPD2 native 位图 bytes.
+                         go_usage=None, version=None, rssi=None, battery=None) -> bytes:
+    """渲染待机界面 v3 → GxEPD2 native 位图 bytes.
 
-    version: 固件版本号 (如 "1.0.1"), 显示在左上角品牌后; None 显示 "v--".
-    indoor:  室内温湿度 (如 "28.5°C / 62%"), 显示在顶栏品牌/版本右侧; 空则隐藏.
-    advice:  天气卡片内的出行建议 (简短一句); 空则显示占位.
-    rssi:    WiFi 信号强度 dBm, 转 0-4 格扇形图标; None 显示 0 格.
-    battery: 电池电量百分比 0-100, 画电池图标 + 百分比文字; None 显示 "--".
+    go_usage: opencode-go 用量 dict {"rolling": {percent,resetsAt}, ...}; None 显示 "--".
+    version:  固件版本号 (如 "1.0.7"), 左上角品牌后; None 显示 "v--".
+    indoor:   室内温湿度 (如 "28.5°C / 62%"), 左上品牌行; 空则隐藏.
+    advice:   天气卡片内的出行建议 (简短一句); 空则显示占位.
+    rssi/battery: 顶行遥测 (WiFi 格数 / 电池百分比).
     """
     if time_str is None:
         time_str = time.strftime("%H:%M")
@@ -135,54 +155,77 @@ def render_standby_frame(time_str=None, date_str=None,
     draw = ImageDraw.Draw(img)
 
     f_clock = _font("clock", 96)
-    f_ampm = _font("clock", 20, 500)
     f_date = _font("cjk-bold", 22)
     f_section = _font("cjk-bold", 16)
     f_weather = _font("cjk-reg", 18)
     f_advice = _font("cjk-reg", 16)
     f_todo = _font("cjk-reg", 17)
-    f_footer = _font("cjk-reg", 14)
     f_brand = _font("cjk-bold", 16)
     f_meta = _font("cjk-reg", 13)
+    f_usage = _font("cjk-reg", 14)
 
-    # ── 顶栏: 左侧品牌+版本+室内温湿度, 右侧 WiFi 信号 + 电量 ──────
-    draw.text((20, 14), "小墨桌面", font=f_brand, fill=BLACK)
+    # ══ 左上象限 (0..400, 0..240): 遥测顶行 + 大时钟 + 日期 ══════════
+    # 顶行: 品牌+版本+室内温湿度(左), WiFi+电池(右, 象限右上角)
+    draw.text((24, 18), "小墨桌面", font=f_brand, fill=BLACK)
     vtext = ("v" + version) if version else "v--"
-    vx = 20 + draw.textlength("小墨桌面", font=f_brand) + 5
-    draw.text((vx, 17), vtext, font=f_meta, fill=BLACK)
+    vx = 24 + draw.textlength("小墨桌面", font=f_brand) + 5
+    draw.text((vx, 21), vtext, font=f_meta, fill=BLACK)
     if indoor:
-        ix = vx + draw.textlength(vtext, font=f_meta) + 16
-        draw.text((ix, 17), indoor, font=f_meta, fill=BLACK)
+        ix = vx + draw.textlength(vtext, font=f_meta) + 14
+        draw.text((ix, 21), indoor, font=f_meta, fill=BLACK)
 
-    # 右上: 电池图标 + 百分比文字, 再左 WiFi 图标
-    bat_y = 13
-    bat_x = W - 20 - 38          # 含正极突起
+    bat_y = 17
+    bat_x = 400 - 20 - 38          # 象限右缘内缩 20 (含正极突起)
     pct_text = f"{battery}%" if battery is not None else "--"
     ptw = draw.textlength(pct_text, font=f_meta)
     draw.text((bat_x - 8 - ptw, bat_y + 2), pct_text, font=f_meta, fill=BLACK)
     _draw_battery_icon(draw, bat_x, bat_y, battery)
     wifi_cx = bat_x - 16 - ptw - 8 - 14   # 扇形图标底部中心
     _draw_wifi_icon(draw, wifi_cx, bat_y + 22, _rssi_level(rssi))
-    # 顶栏分隔线
-    draw.line((20, 44, W - 20, 44), fill=BLACK, width=2)
 
-    # ── 时钟区 (居中大数字) ───────────────────────────────────
+    # 大时钟 (左上象限水平居中, y=64 → 数字像素 y≈87..158)
     tw = draw.textlength(time_str, font=f_clock)
-    draw.text(((W - tw) / 2, 96), time_str, font=f_clock, fill=BLACK)
-
-    # 日期 (时钟下方)
+    draw.text(((400 - tw) / 2, 64), time_str, font=f_clock, fill=BLACK)
+    # 装饰线 (时钟与日期之间, 亦为局部刷新区域底边)
+    draw.line((200 - 60, 180, 200 + 60, 180), fill=BLACK, width=1)
+    # 日期
     dw = draw.textlength(date_str, font=f_date)
-    draw.text(((W - dw) / 2, 210), date_str, font=f_date, fill=BLACK)
+    draw.text(((400 - dw) / 2, 190), date_str, font=f_date, fill=BLACK)
 
-    # 时钟与日期之间细装饰线
-    draw.line((W / 2 - 60, 190, W / 2 + 60, 190), fill=BLACK, width=1)
+    # ══ 右上象限 (400..800, 0..240): OpenCode Go 用量卡 ══════════════
+    gx0, gy0, gw, gh = 404, 16, 372, 208
+    draw.rounded_rectangle((gx0, gy0, gx0 + gw, gy0 + gh), radius=14, outline=BLACK, width=3)
+    draw.text((gx0 + 18, gy0 + 14), "OpenCode Go", font=f_section, fill=BLACK)
+    draw.line((gx0 + 18, gy0 + 42, gx0 + gw - 18, gy0 + 42), fill=BLACK, width=2)
 
-    # ── 底部双卡片: 天气(含出行建议) | 待办 (圆角+加粗边框, 加高填充原按键提示区) ──
-    card_y = 268
-    card_h = 174            # 原 152, 加高填充底部提示位置 (底边 442, 距屏底 38)
+    labels = [("5h", "rolling"), ("周", "weekly"), ("月", "monthly")]
+    bar_x = gx0 + 64
+    bar_w = 200
+    pct_x = bar_x + bar_w + 14
+    ry = gy0 + 60
+    for label, win_key in labels:
+        draw.text((gx0 + 18, ry), label, font=f_usage, fill=BLACK)
+        win = (go_usage or {}).get(win_key) if go_usage else None
+        pct = win.get("percent") if win else None
+        _draw_usage_bar(draw, bar_x, ry + 6, bar_w, 16, pct)
+        ptext = f"{int(round(pct))}%" if pct is not None else "--"
+        draw.text((pct_x, ry + 7), ptext, font=f_usage, fill=BLACK)
+        ry += 46
+    # 卡片底部: 滚动(5h)窗口重置时间
+    if go_usage and go_usage.get("rolling", {}).get("resetsAt"):
+        t = _local_hhmm(go_usage["rolling"]["resetsAt"])
+        draw.text((gx0 + 18, gy0 + gh - 30),
+                  f"滚动窗口 {t} 重置" if t else "滚动窗口重置时间未知",
+                  font=f_meta, fill=BLACK)
+    else:
+        draw.text((gx0 + 18, gy0 + gh - 30), "用量查询失败, 稍后重试", font=f_meta, fill=BLACK)
+
+    # ══ 下半屏 (0..480 y): 天气(含出行建议) | 待办 双卡片 ════════════
+    card_y = 256
+    card_h = 196
     card_gap = 20
     card_w = (W - 40 - card_gap) / 2
-    radius = 14             # 圆角半径
+    radius = 14
 
     # 天气卡片 (室外天气 + 出行建议)
     x0, y0 = 20, card_y
@@ -190,21 +233,17 @@ def render_standby_frame(time_str=None, date_str=None,
     draw.rounded_rectangle((x0, y0, x1, y1), radius=radius, outline=BLACK, width=3)
     draw.text((x0 + 18, y0 + 14), "天气", font=f_section, fill=BLACK)
     draw.line((x0 + 18, y0 + 42, x1 - 18, y0 + 42), fill=BLACK, width=2)
-    # 天气 icon 区 (简单图形: 太阳)
     icon_cx = x0 + card_w - 48
     icon_cy = y0 + 66
     r = 14
     draw.ellipse((icon_cx - r, icon_cy - r, icon_cx + r, icon_cy + r), outline=BLACK, width=2)
     for ang in range(0, 360, 45):
-        import math
         ax, ay = icon_cx + math.cos(math.radians(ang)) * (r + 7), icon_cy + math.sin(math.radians(ang)) * (r + 7)
         bx, by = icon_cx + math.cos(math.radians(ang)) * (r + 12), icon_cy + math.sin(math.radians(ang)) * (r + 12)
         draw.line((ax, ay, bx, by), fill=BLACK, width=2)
     draw.text((x0 + 18, y0 + 54), weather, font=f_weather, fill=BLACK)
-    # 出行建议 (简短一句, 超长截断)
     draw.line((x0 + 18, y0 + 104, x1 - 18, y0 + 104), fill=BLACK, width=1)
     adv = advice or "今日出行请注意天气变化"
-    # 卡片内一行约 20 个中文字 (16px), 截断加省略号
     max_chars = 19
     if len(adv) > max_chars:
         adv = adv[:max_chars] + "…"
@@ -216,7 +255,6 @@ def render_standby_frame(time_str=None, date_str=None,
     draw.rounded_rectangle((x0, y0, x1, y1), radius=radius, outline=BLACK, width=3)
     draw.text((x0 + 18, y0 + 14), "待办", font=f_section, fill=BLACK)
     draw.line((x0 + 18, y0 + 42, x1 - 18, y0 + 42), fill=BLACK, width=2)
-    # 待办列表 (分隔线条目)
     todos = todo.split(",") if todo and todo != "待办: 无" else ["暂无待办"]
     ty = y0 + 60
     for item in todos[:5]:
@@ -228,8 +266,19 @@ def render_standby_frame(time_str=None, date_str=None,
 
 
 if __name__ == "__main__":
-    data = render_standby_frame()
+    # 预览: 用模拟用量数据看进度条效果 (真实环境由 terminal_api 传实时数据)
+    demo_usage = {
+        "rolling": {"percent": 35, "resetsAt": "2026-08-14T08:00:51.290Z"},
+        "weekly": {"percent": 12, "resetsAt": "2026-08-17T00:00:00.290Z"},
+        "monthly": {"percent": 8, "resetsAt": "2026-09-14T02:54:23.290Z"},
+    }
+    data = render_standby_frame(
+        time_str="14:32", date_str="08月14日 星期五",
+        weather="广州 晴 32°C", indoor="室内 28.5°C / 62%",
+        advice="天气炎热, 建议穿短袖, 注意防暑降温。",
+        go_usage=demo_usage, version="1.0.7", rssi=-55, battery=78,
+    )
     img = Image.frombytes("1", (W, H), data, "raw", "1")
     img = img.convert("RGB").resize((W // 2, H // 2), Image.NEAREST)
-    img.save("/home/chenyang/reterminal-firmware/docs/standby_v2.png")
-    print(f"rendered {len(data)} bytes -> docs/standby_v2.png")
+    img.save("/home/chenyang/reterminal-firmware/docs/standby_v3.png")
+    print(f"rendered {len(data)} bytes -> docs/standby_v3.png")

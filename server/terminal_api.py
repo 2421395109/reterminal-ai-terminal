@@ -222,6 +222,47 @@ def read_reading_file(chars_per_page: int = PAGE_CHARS) -> list[str]:
     return pages
 
 
+# ── OpenCode Go 订阅用量 (opencode.ai, 5min 缓存, 失败沿用旧数据) ─────
+GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
+GO_USAGE_TTL = 5 * 60                  # 与待机整屏刷新同步
+_go_usage_cache: dict = {"ts": 0, "usage": None}
+
+
+def fetch_go_usage() -> dict | None:
+    """查询 OpenCode Go 订阅用量: rolling(5h)/weekly/monthly 各窗口 percent + resetsAt.
+
+    返回 None 表示查询失败且无旧缓存 (渲染层显示 "--"). 5min 缓存窗口内直接复用.
+    """
+    now = time.time()
+    if _go_usage_cache["ts"] and now - _go_usage_cache["ts"] < GO_USAGE_TTL:
+        return _go_usage_cache["usage"]
+    try:
+        key = os.environ.get("OPENCODE_GO_API_KEY", "")
+        req = urllib.request.Request(
+            GO_USAGE_URL,
+            # ⚠️ opencode.ai 按 User-Agent 过滤: 默认 Python-urllib/* 返回 403 (实测)
+            headers={"Authorization": f"Bearer {key}",
+                     "User-Agent": "curl/8.0"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        u = data.get("usage", {})
+        usage = {
+            w: {"percent": u.get(w, {}).get("percent", 0),
+                "resetsAt": u.get(w, {}).get("resetsAt", "")}
+            for w in ("rolling", "weekly", "monthly")
+        }
+        _go_usage_cache.update(ts=now, usage=usage)
+        p = {w: f"{usage[w]['percent']}%" for w in usage}
+        print(f"[api] go usage refreshed: {p}", flush=True)
+        return usage
+    except Exception as exc:  # noqa: BLE001 — 用量失败不阻塞待机渲染
+        print(f"[api] go usage fetch failed: {exc}", flush=True)
+        if _go_usage_cache["ts"]:
+            return _go_usage_cache["usage"]
+    return None
+
+
 def standby_content() -> dict:
     """待机页内容: 时间 + 实时天气(12h 缓存) + 出行建议 + 室内温湿度 + 待办(占位)."""
     now = time.strftime("%H:%M")
@@ -238,6 +279,7 @@ def standby_content() -> dict:
         "indoor": indoor,
         "advice": advice,
         "todo": "待办: 无",
+        "go_usage": fetch_go_usage(),
     }
 
 
@@ -390,6 +432,7 @@ class Handler(BaseHTTPRequestHandler):
                 indoor=sc["indoor"],
                 advice=sc["advice"],
                 todo=sc["todo"],
+                go_usage=sc.get("go_usage"),
                 version=self._firmware_version(),
                 rssi=_last_telemetry.get("rssi"),
                 battery=_last_telemetry.get("batt"),

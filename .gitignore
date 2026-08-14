@@ -10,3 +10,8 @@
 src/secrets.h
 esp-sr-model/
 server/recordings/
+__pycache__/
+*.pyc
+*.bak-*
+# 方正悠黑为商业授权字体, 不入库 (阅读模式缺失时自动回退 Noto Sans CJK)
+server/fonts/FZYouHei.ttf
