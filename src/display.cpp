@@ -41,9 +41,10 @@ bool Display::begin() {
 
 // Blit canvas framebuffer to e-paper and refresh (单次刷新, 不叠加 display())
 void Display::_flush() {
-    // canvas: 1=black, 0=white. GxEPD2 drawImage invert=true maps 1->black.
-    // NOTE: GDEY075T7::drawImage() 内部已调用 refresh() 完成刷新, 不要再调 display()
-    _display->drawImage(_canvas->getBuffer(), 0, 0, SCREEN_W, SCREEN_H, true, false, false);
+    // canvas: 1=black, 0=white. 全屏刷新必须走 full update (refresh(false)),
+    // 否则 drawImage 内部 refresh(x,y,w,h) 是 partial 模式, 整屏反差大画面会残留残影
+    _display->writeImage(_canvas->getBuffer(), 0, 0, SCREEN_W, SCREEN_H, true, false, false);
+    _display->refresh(false);   // 强制全屏刷新 (自动 _Init_Full + _Update_Full, 清残影)
 }
 
 void Display::setMode(DisplayMode mode) {
@@ -173,8 +174,10 @@ void Display::testPattern(uint8_t mode) {
 
 // Display a server-rendered frame (48000 bytes, GxEPD2 native: 0x00=black, 0xFF=white)
 void Display::showFrame(const uint8_t* data) {
-    // GDEY075T7::drawImage() 内部已 refresh(), 不再调 display(false) 避免空 buffer 覆盖
-    _display->drawImage(data, 0, 0, SCREEN_W, SCREEN_H, false, false, false);
+    // ⚠️ 全屏刷新必须 full update (writeImage + refresh(false)):
+    // drawImage 内部 refresh(x,y,w,h) 是 partial 刷新, 整屏换图(如壁纸切换)会残留上张残影
+    _display->writeImage(data, 0, 0, SCREEN_W, SCREEN_H, false, false, false);
+    _display->refresh(false);   // 强制全屏刷新, 清残影
     // Mirror into canvas (canvas: 1=black, opposite polarity) so dumpFramebuffer works
     uint8_t* cb = _canvas->getBuffer();
     for (uint32_t i = 0; i < 48000; i++) {

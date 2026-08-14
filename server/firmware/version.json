@@ -1,4 +1,4 @@
 {
-  "version": "1.0.5",
-  "note": "时钟每分钟局部刷新 (0.4s), 其余内容 5min 整屏刷新"
+  "version": "1.0.6",
+  "note": "修复: 整屏显示改 full update (writeImage+refresh(false)), 壁纸切换不再残留残影"
 }
