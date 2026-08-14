@@ -474,7 +474,7 @@ bool loadWallpaper(int index) {
     size_t frameLen = 48000;
     int total = totalWallpapers;
     if (http.getWallpaperFrame(buf, &frameLen, index, total) && frameLen == 48000) {
-        display.showFrame(buf);
+        display.showFrame(buf, true);   // 壁纸整屏换图用全屏刷新, 清残影
         totalWallpapers = total;
         Serial.printf("[Wallpaper] showing #%d / %d\n", index, totalWallpapers);
         return true;

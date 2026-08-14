@@ -1,4 +1,4 @@
 {
-  "version": "1.0.6",
-  "note": "修复: 整屏显示改 full update (writeImage+refresh(false)), 壁纸切换不再残留残影"
+  "version": "1.0.7",
+  "note": "刷新策略: 壁纸切换全屏刷新清残影, 对话/阅读/待机UI保持快速partial刷新"
 }

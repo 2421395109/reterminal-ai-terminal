@@ -5,7 +5,7 @@
 #include <Arduino.h>
 
 // 当前固件版本 (OTA 对比用; 与服务端 firmware/version.json 对照; 待机页顶栏同源显示)
-#define FIRMWARE_VERSION "1.0.6"
+#define FIRMWARE_VERSION "1.0.7"
 
 class HermesClient {
 public:
