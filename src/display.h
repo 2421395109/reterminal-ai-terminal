@@ -34,6 +34,7 @@ public:
     void setMode(DisplayMode mode);
     DisplayMode getMode();
     void showFrame(const uint8_t* data);
+    void showClockRegion(const uint8_t* data, int x, int y, int w, int h);
     void dumpFramebuffer();
     void testPattern(uint8_t mode);
 

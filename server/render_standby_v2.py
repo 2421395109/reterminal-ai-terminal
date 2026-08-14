@@ -89,6 +89,32 @@ def _rssi_level(rssi):
     return 0
 
 
+# ── 时钟局部刷新区域 (与 render_standby_frame 的时钟坐标严格一致) ──
+# 整帧中时钟: text((W-tw)/2, 96), Inter 96px 数字占 y≈119..190 (bbox 96+23..96+94),
+# 装饰线 y=190。区域固定尺寸避免残影: 覆盖数字+装饰线, 不碰日期(210)。
+CLOCK_REGION = {"x": 220, "y": 100, "w": 360, "h": 106}
+
+
+def render_clock_region(time_str: str | None = None) -> tuple[bytes, int, int, int, int]:
+    """渲染待机页时钟局部刷新区域 (固定区域, 含时钟数字+装饰线, 背景白).
+
+    返回 (区域位图 bytes, x, y, w, h). 固件局部刷新该区域即可让分钟走准,
+    无需整屏刷新 (0.4s vs 4s).
+    """
+    if time_str is None:
+        time_str = time.strftime("%H:%M")
+    rx, ry, rw, rh = CLOCK_REGION["x"], CLOCK_REGION["y"], CLOCK_REGION["w"], CLOCK_REGION["h"]
+    img = Image.new("1", (rw, rh), WHITE)
+    draw = ImageDraw.Draw(img)
+    f_clock = _font("clock", 96)
+    tw = draw.textlength(time_str, font=f_clock)
+    # 与 render_standby_frame 完全一致的坐标, 减去区域原点 (相对区域)
+    draw.text(((W - tw) / 2 - rx, 96 - ry), time_str, font=f_clock, fill=BLACK)
+    # 装饰线 (整帧中 y=190, 区域底部, 重画保持连续)
+    draw.line((W / 2 - 60 - rx, 190 - ry, W / 2 + 60 - rx, 190 - ry), fill=BLACK, width=1)
+    return img.tobytes(), rx, ry, rw, rh
+
+
 def render_standby_frame(time_str=None, date_str=None,
                          weather="广州 晴 32°C", indoor="", advice="", todo="待办: 无",
                          version=None, rssi=None, battery=None) -> bytes:

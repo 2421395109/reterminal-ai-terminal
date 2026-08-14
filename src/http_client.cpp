@@ -293,6 +293,53 @@ bool HermesClient::getWallpaperFrame(uint8_t* buffer, size_t* len, int index, in
     return totalRead == (size_t)contentLength && totalRead > 0;
 }
 
+// 时钟局部刷新区域 (区域位图 + X-Clock 头 "x,y,w,h")
+bool HermesClient::getClockRegion(uint8_t* buffer, size_t* len, int& rx, int& ry, int& rw, int& rh) {
+    if (!WiFi.isConnected()) return false;
+
+    WiFiClient wifiClient;
+    HTTPClient http;
+    String url = _serverUrl + "/api/terminal/clock";
+
+    http.begin(wifiClient, url);
+    http.setTimeout(8000);
+    const char* headerKeys[] = {"X-Clock"};
+    http.collectHeaders(headerKeys, 1);
+
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) {
+        http.end();
+        return false;
+    }
+
+    int contentLength = http.getSize();
+    if (contentLength <= 0 || (size_t)contentLength > *len) {
+        http.end();
+        return false;
+    }
+
+    String rc = http.header("X-Clock");
+    if (rc.length() > 0) {
+        sscanf(rc.c_str(), "%d,%d,%d,%d", &rx, &ry, &rw, &rh);
+    }
+
+    WiFiClient& stream = http.getStream();
+    size_t totalRead = 0;
+    while (totalRead < (size_t)contentLength && stream.connected()) {
+        int available = stream.available();
+        if (available > 0) {
+            int bytesRead = stream.read(buffer + totalRead, contentLength - totalRead);
+            if (bytesRead > 0) totalRead += bytesRead;
+        } else {
+            delay(10);
+        }
+    }
+
+    *len = totalRead;
+    http.end();
+    return totalRead == (size_t)contentLength && totalRead > 0 && rw > 0 && rh > 0;
+}
+
 String HermesClient::getReadingPage(int page) {
     if (!WiFi.isConnected()) return "";
 

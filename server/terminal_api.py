@@ -291,6 +291,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_firmware_bin()
         elif self.path.startswith("/api/terminal/wallpaper"):
             self._handle_wallpaper()
+        elif self.path.startswith("/api/terminal/clock"):
+            self._handle_clock_region()
         elif self.path.startswith("/tts/"):
             name = os.path.basename(self.path.split("?")[0])
             self._send_file(os.path.join(TTST_DIR, name), "audio/wav")
@@ -357,6 +359,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.send_header("X-Total-Wallpapers", str(len(bins)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle_clock_region(self) -> None:
+        """时钟局部刷新区域位图. GET /api/terminal/clock; X-Clock 头携带 "x,y,w,h"."""
+        try:
+            from render_standby_v2 import render_clock_region
+            data, rx, ry, rw, rh = render_clock_region()
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(502, {"error": f"render failed: {exc}"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Clock", f"{rx},{ry},{rw},{rh}")
         self.end_headers()
         self.wfile.write(data)
 

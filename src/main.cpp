@@ -33,8 +33,10 @@ State currentState = STATE_STANDBY;
 
 // Timing
 unsigned long lastStandbyRefresh = 0;
+unsigned long lastClockRefresh = 0;      // 时钟局部刷新 (每分钟)
 unsigned long dialogSilenceStart = 0;
-const unsigned long STANDBY_REFRESH_MS = 300000;  // 5 min
+const unsigned long STANDBY_REFRESH_MS = 300000;  // 5 min 整屏刷新
+const unsigned long CLOCK_REFRESH_MS = 60000;     // 1 min 时钟局部刷新
 const unsigned long DIALOG_TIMEOUT_MS = 30000;     // 30s
 
 // Reading state
@@ -52,6 +54,7 @@ void handleDialogRecording(ButtonState btn);
 void handleDialogWaiting(ButtonState btn);
 void handleReading(ButtonState btn);
 void refreshStandby();
+void refreshClockRegion();
 void enterReading();
 bool loadWallpaper(int index);
 void gotoReadingPage(int page);
@@ -395,11 +398,31 @@ void refreshStandby() {
     }
 }
 
+// 时钟区域每分钟局部刷新 (服务端渲染小区域位图, 0.4s 局部刷新, 分钟走准)
+void refreshClockRegion() {
+    uint8_t* buf = ensureFrameBuf();
+    if (!buf) return;
+    size_t len = 48000;
+    int rx = 0, ry = 0, rw = 0, rh = 0;
+    if (http.getClockRegion(buf, &len, rx, ry, rw, rh)) {
+        display.showClockRegion(buf, rx, ry, rw, rh);
+    }
+}
+
 void handleStandby(ButtonState btn) {
-    // UI 模式才做 5 分钟自动刷新; 壁纸模式保持壁纸显示
-    if (wallpaperIndex < 0 && millis() - lastStandbyRefresh > STANDBY_REFRESH_MS) {
-        lastStandbyRefresh = millis();
-        refreshStandby();
+    // UI 模式才做定时刷新; 壁纸模式保持壁纸显示
+    if (wallpaperIndex < 0 && wifi.isConnected()) {
+        unsigned long now = millis();
+        // 时钟每分钟局部刷新 (0.4s 局部刷新, 分钟走准)
+        if (now - lastClockRefresh >= CLOCK_REFRESH_MS) {
+            lastClockRefresh = now;
+            refreshClockRegion();
+        }
+        // 其他内容每 5 分钟整屏刷新 (时间/温湿度/天气/待办)
+        if (now - lastStandbyRefresh >= STANDBY_REFRESH_MS) {
+            lastStandbyRefresh = now;
+            refreshStandby();
+        }
     }
 
     if (btn.event == BTN_SHORT_PRESS && btn.key == KEY_SELECT) {

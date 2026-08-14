@@ -183,6 +183,34 @@ void Display::showFrame(const uint8_t* data) {
     _mode = MODE_STANDBY;
 }
 
+// 局部刷新指定区域 (时钟用): data 为区域位图 (GxEPD2 native, w*h/8 bytes),
+// 坐标 (x,y) 为整屏坐标. 首次上电后必须有过整屏刷新才能局部刷 (库内自动兜底全刷).
+void Display::showClockRegion(const uint8_t* data, int x, int y, int w, int h) {
+    // GxEPD2_BW::writeImage(bitmap, x, y, w, h, invert, mirror_y, pgm)
+    _display->writeImage(data, x, y, w, h, false, false, false);
+    // 局部刷新 (GDEY075T7::refresh(x,y,w,h) 内部 _Init_Part + _Update_Part)
+    _display->refresh(x, y, w, h);
+    // 同步 canvas (区域逐像素取反, 保持 dumpFramebuffer 一致)
+    uint8_t* cb = _canvas->getBuffer();
+    for (int row = y; row < y + h; row++) {
+        for (int col = x; col < x + w; col++) {
+            uint32_t bit = row * SCREEN_W + col;
+            uint32_t byte = bit >> 3;
+            uint8_t mask = 0x80 >> (bit & 7);
+            uint32_t rbit = (row - y) * w + (col - x);
+            uint32_t rbyte = rbit >> 3;
+            uint8_t rmask = 0x80 >> (rbit & 7);
+            bool px = (data[rbyte] & rmask) != 0;   // data: 0=black
+            if (px) {
+                cb[byte] &= ~mask;                  // canvas: 1=black → 清 0
+            } else {
+                cb[byte] |= mask;                   // 白 → 置 1
+            }
+        }
+    }
+    Serial.printf("[Display] clock region refreshed %dx%d @%d,%d\n", w, h, x, y);
+}
+
 // Dump current framebuffer as PBM P4 over Serial (for remote screen preview)
 void Display::dumpFramebuffer() {
     const uint32_t bufSize = SCREEN_W * SCREEN_H / 8;  // 48000 bytes

@@ -1,4 +1,4 @@
 {
-  "version": "1.0.4",
-  "note": "待机壁纸: RIGHT/LEFT 循环切换 (wallpapers/ 目录)"
+  "version": "1.0.5",
+  "note": "时钟每分钟局部刷新 (0.4s), 其余内容 5min 整屏刷新"
 }
