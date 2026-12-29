@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capability for reTerminal Desk v2",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}
